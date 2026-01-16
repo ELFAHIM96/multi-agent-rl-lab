@@ -1,0 +1,13 @@
+numpy
+pandas
+torch
+gymnasium
+pettingzoo
+matplotlib
+pyyaml
+
+[dev]
+pytest
+pytest-cov
+ruff
+build

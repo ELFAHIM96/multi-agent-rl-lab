@@ -6,19 +6,5 @@ channels:
 dependencies:
   - python=3.11
   - pip
-  - numpy
-  - pandas
-  - matplotlib
-  - seaborn
-  - pyyaml
   - pip:
-      - torch
-      - gymnasium
-      - pettingzoo
-      - supersuit
-      - stable-baselines3
-      - jupyterlab
-      - tensorboard
-      - pytest
-      - pytest-cov
-      - ruff
+      - "-e .[dev]"
