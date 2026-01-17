@@ -1,0 +1,4 @@
+grid_world:
+  grid_size: 5
+  num_agents: 2
+  max_cycles: 100
