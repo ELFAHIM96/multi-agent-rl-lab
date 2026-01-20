@@ -6,7 +6,7 @@ import numpy as np
 from gymnasium import spaces
 from pettingzoo import ParallelEnv
 
-_ACTIONS = (
+ACTION_DELTAS = (
     (0, 0),
     (-1, 0),
     (1, 0),
@@ -41,7 +41,7 @@ class GridWorld(ParallelEnv):
         self.possible_agents = [f"agent_{index}" for index in range(num_agents)]
         self.agents: list[str] = []
         self._action_spaces = {
-            agent: spaces.Discrete(len(_ACTIONS)) for agent in self.possible_agents
+            agent: spaces.Discrete(len(ACTION_DELTAS)) for agent in self.possible_agents
         }
         self._observation_spaces = {
             agent: spaces.Box(
@@ -107,7 +107,7 @@ class GridWorld(ParallelEnv):
                 raise ValueError(f"invalid action for {agent}: {action}")
 
             row, column = self._positions[agent]
-            delta_row, delta_column = _ACTIONS[int(action)]
+            delta_row, delta_column = ACTION_DELTAS[int(action)]
             self._positions[agent] = (
                 min(max(row + delta_row, 0), self.grid_size - 1),
                 min(max(column + delta_column, 0), self.grid_size - 1),
