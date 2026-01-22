@@ -114,9 +114,7 @@ class GridWorld(ParallelEnv):
             )
 
         self._steps += 1
-        all_at_goals = all(
-            self._positions[agent] == self._goals[agent] for agent in self.agents
-        )
+        all_at_goals = all(self._positions[agent] == self._goals[agent] for agent in self.agents)
         timed_out = self._steps >= self.max_cycles and not all_at_goals
 
         observations = self._get_observations()

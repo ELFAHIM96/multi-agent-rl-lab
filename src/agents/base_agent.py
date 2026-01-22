@@ -12,6 +12,5 @@ class BaseAgent(ABC):
     def act(self, observation: np.ndarray) -> int:
         """Return a discrete action for an agent's observation."""
 
-    def reset(self, seed: int | None = None) -> None:
+    def reset(self, seed: int | None = None) -> None:  # noqa: B027 - optional hook
         """Reset episode-specific state; deterministic agents can leave this unchanged."""
-

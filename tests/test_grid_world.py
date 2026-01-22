@@ -52,9 +52,7 @@ def test_all_agents_receive_shared_reward_and_terminate_at_their_goals():
     env.reset(seed=0)
     env._positions = {"agent_0": (1, 1), "agent_1": (1, 0)}
 
-    _, rewards, terminations, truncations, _ = env.step(
-        {"agent_0": 3, "agent_1": 4}
-    )
+    _, rewards, terminations, truncations, _ = env.step({"agent_0": 3, "agent_1": 4})
 
     assert rewards == {"agent_0": 1.0, "agent_1": 1.0}
     assert terminations == {"agent_0": True, "agent_1": True}

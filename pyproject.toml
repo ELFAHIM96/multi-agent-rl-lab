@@ -33,5 +33,22 @@ where = ["src"]
 line-length = 100
 target-version = "py311"
 
+[tool.ruff.lint]
+select = [
+    "E",    # pycodestyle errors
+    "W",    # pycodestyle warnings
+    "F",    # pyflakes
+    "I",    # import sorting
+    "N",    # naming conventions
+    "UP",   # modern Python syntax
+    "B",    # likely bugs
+    "SIM",  # simplifications
+    "PT",   # pytest style
+    "RUF",  # Ruff-specific rules
+]
+
+[tool.ruff.lint.isort]
+known-first-party = ["agents", "environments", "evaluation", "models", "training", "utils"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]

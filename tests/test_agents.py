@@ -40,9 +40,7 @@ def test_greedy_agents_reach_all_goals():
     observations, _ = env.reset(seed=23)
 
     while env.agents:
-        actions = {
-            agent: policies[agent].act(observations[agent]) for agent in env.agents
-        }
+        actions = {agent: policies[agent].act(observations[agent]) for agent in env.agents}
         observations, _, terminations, _, _ = env.step(actions)
 
     assert all(terminations.values())

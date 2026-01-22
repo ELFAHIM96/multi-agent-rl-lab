@@ -26,8 +26,5 @@ jobs:
       - name: Check formatting
         run: ruff format --check .
 
-      - name: Run tests
-        run: pytest tests/
-
-      - name: Test coverage
-        run: coverage report
+      - name: Run tests with coverage
+        run: pytest tests/ --cov=src --cov-report=term-missing

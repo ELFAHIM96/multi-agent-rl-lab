@@ -40,9 +40,7 @@ def _evaluate_policy(
         episode_length = 0
         succeeded = False
         while env.agents:
-            actions = {
-                agent: policies[agent].act(observations[agent]) for agent in env.agents
-            }
+            actions = {agent: policies[agent].act(observations[agent]) for agent in env.agents}
             observations, rewards, terminations, _, _ = env.step(actions)
             episode_reward += sum(rewards.values()) / len(rewards)
             episode_length += 1
@@ -74,21 +72,10 @@ def evaluate_baselines(
     if not episode_seeds:
         raise ValueError("episode_seeds must contain at least one seed")
 
+    baselines: dict[str, type[BaseAgent]] = {"random": RandomAgent, "greedy": GreedyAgent}
     return {
-        "random": _evaluate_policy(
-            RandomAgent,
-            episode_seeds,
-            grid_size,
-            num_agents,
-            max_cycles,
-        ),
-        "greedy": _evaluate_policy(
-            GreedyAgent,
-            episode_seeds,
-            grid_size,
-            num_agents,
-            max_cycles,
-        ),
+        name: _evaluate_policy(agent_type, episode_seeds, grid_size, num_agents, max_cycles)
+        for name, agent_type in baselines.items()
     }
 
 

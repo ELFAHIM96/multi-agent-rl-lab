@@ -153,12 +153,15 @@ def test_rejects_invalid_capacity(capacity):
         ReplayBuffer(capacity=capacity)
 
 
-@pytest.mark.parametrize("batch_size", [0, 4])
-def test_rejects_invalid_batch_size(batch_size):
+@pytest.mark.parametrize(
+    ("batch_size", "message"),
+    [(0, "batch_size must be positive"), (4, "cannot sample 4 transitions")],
+)
+def test_rejects_invalid_batch_size(batch_size, message):
     buffer = ReplayBuffer(capacity=10)
     fill(buffer, count=3)
 
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match=message):
         buffer.sample(batch_size=batch_size)
 
 
