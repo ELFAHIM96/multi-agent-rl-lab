@@ -21,18 +21,6 @@ SMALL_CONFIG = DQNConfig(
     target_update_interval=1_000,
 )
 
-DEVICES = [
-    "cpu",
-    pytest.param(
-        "cuda",
-        marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable"),
-    ),
-    pytest.param(
-        "mps",
-        marks=pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS unavailable"),
-    ),
-]
-
 
 def make_agent(seed: int = 0, device: str = "cpu", **overrides) -> DQNAgent:
     config = replace(SMALL_CONFIG, **overrides)
@@ -114,6 +102,12 @@ def test_config_file_keeps_defaults_for_missing_keys_and_rejects_unknown_keys(tm
 def test_config_rejects_invalid_values(overrides, message):
     with pytest.raises(ValueError, match=message):
         DQNConfig(**overrides)
+
+
+def test_config_round_trips_through_dict():
+    config = DQNConfig.from_yaml(CONFIG_PATH)
+
+    assert DQNConfig(**config.to_dict()) == config
 
 
 # Action selection
@@ -331,7 +325,6 @@ def test_soft_sync_moves_target_by_tau():
 # Integration
 
 
-@pytest.mark.parametrize("device", DEVICES)
 def test_acts_and_learns_on_device(device):
     agent = make_agent(device=device)
     fill(agent, 20)
@@ -369,9 +362,3 @@ def test_runs_a_grid_world_episode():
         agent.update()
 
     assert agent.num_steps == len(agent.replay_buffer) > 0
-
-
-def test_config_round_trips_through_dict():
-    config = DQNConfig.from_yaml(CONFIG_PATH)
-
-    assert DQNConfig(**config.to_dict()) == config

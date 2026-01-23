@@ -12,18 +12,6 @@ from utils.replay_buffer import ReplayBuffer
 OBSERVATION_DIM = 4
 NUM_ACTIONS = 5
 
-DEVICES = [
-    "cpu",
-    pytest.param(
-        "cuda",
-        marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable"),
-    ),
-    pytest.param(
-        "mps",
-        marks=pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS unavailable"),
-    ),
-]
-
 
 @pytest.fixture
 def network() -> QNetwork:
@@ -141,7 +129,6 @@ def test_works_with_replay_buffer_batches(network):
     assert all(parameter.grad is not None for parameter in network.parameters())
 
 
-@pytest.mark.parametrize("device", DEVICES)
 def test_forward_and_backward_on_device(network, device):
     network = network.to(device)
     observations = torch.randn(8, OBSERVATION_DIM, device=device)
