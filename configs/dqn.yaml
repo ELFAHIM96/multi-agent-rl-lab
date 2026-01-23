@@ -1,0 +1,23 @@
+dqn:
+  # Q-network
+  hidden_sizes: [64, 64]
+
+  # Optimisation
+  learning_rate: 0.001
+  gamma: 0.99
+  batch_size: 64
+  max_grad_norm: 10.0
+
+  # Replay buffer
+  buffer_capacity: 50000
+  learning_starts: 1000  # transitions stored before the first update
+
+  # Epsilon-greedy exploration, decayed linearly per stored transition
+  epsilon_start: 1.0
+  epsilon_end: 0.05
+  epsilon_decay_steps: 10000
+
+  # Target network: every target_update_interval updates, move the target
+  # network towards the online network by tau (1.0 = hard copy).
+  target_update_interval: 500
+  tau: 1.0

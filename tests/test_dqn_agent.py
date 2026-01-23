@@ -1,0 +1,377 @@
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pytest
+import torch
+
+from agents.dqn_agent import DQNAgent, DQNConfig
+from environments.grid_world import GridWorld
+from utils.replay_buffer import ReplayBatch
+
+CONFIG_PATH = Path(__file__).parents[1] / "configs" / "dqn.yaml"
+OBSERVATION_DIM = 4
+NUM_ACTIONS = 3
+SMALL_CONFIG = DQNConfig(
+    hidden_sizes=(16,),
+    batch_size=4,
+    buffer_capacity=100,
+    learning_starts=0,
+    epsilon_decay_steps=10,
+    target_update_interval=1_000,
+)
+
+DEVICES = [
+    "cpu",
+    pytest.param(
+        "cuda",
+        marks=pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA unavailable"),
+    ),
+    pytest.param(
+        "mps",
+        marks=pytest.mark.skipif(not torch.backends.mps.is_available(), reason="MPS unavailable"),
+    ),
+]
+
+
+def make_agent(seed: int = 0, device: str = "cpu", **overrides) -> DQNAgent:
+    config = replace(SMALL_CONFIG, **overrides)
+    return DQNAgent(OBSERVATION_DIM, NUM_ACTIONS, config=config, seed=seed, device=device)
+
+
+def fill(agent: DQNAgent, count: int, reward: float = 1.0) -> None:
+    for index in range(count):
+        observation = np.full(OBSERVATION_DIM, index % 5, dtype=np.int32)
+        agent.observe(observation, index % NUM_ACTIONS, reward, observation, False, False)
+
+
+def make_batch(
+    rewards: list[float], terminated: list[float], truncated: list[float]
+) -> ReplayBatch:
+    size = len(rewards)
+    return ReplayBatch(
+        observations=torch.zeros(size, OBSERVATION_DIM),
+        actions=torch.zeros(size, dtype=torch.int64),
+        rewards=torch.tensor(rewards),
+        next_observations=torch.zeros(size, OBSERVATION_DIM),
+        terminated=torch.tensor(terminated),
+        truncated=torch.tensor(truncated),
+    )
+
+
+def set_constant_q_values(network: torch.nn.Module, q_values: list[float]) -> None:
+    """Make a network with no hidden layers output ``q_values`` for every input."""
+    output_layer = network.layers[-1]
+    with torch.no_grad():
+        output_layer.weight.zero_()
+        output_layer.bias.copy_(torch.tensor(q_values))
+
+
+def parameters_equal(first: torch.nn.Module, second: torch.nn.Module) -> bool:
+    return all(
+        torch.equal(a, b) for a, b in zip(first.parameters(), second.parameters(), strict=True)
+    )
+
+
+# Configuration
+
+
+def test_config_file_loads_with_expected_values():
+    config = DQNConfig.from_yaml(CONFIG_PATH)
+
+    assert config.hidden_sizes == (64, 64)
+    assert config.gamma == 0.99
+    assert config.batch_size == 64
+    assert config.target_update_interval == 500
+    assert config.tau == 1.0
+
+
+def test_config_file_keeps_defaults_for_missing_keys_and_rejects_unknown_keys(tmp_path):
+    partial = tmp_path / "partial.yaml"
+    partial.write_text("dqn:\n  gamma: 0.5\n")
+    unknown = tmp_path / "unknown.yaml"
+    unknown.write_text("dqn:\n  gama: 0.5\n")
+
+    assert DQNConfig.from_yaml(partial) == DQNConfig(gamma=0.5)
+    with pytest.raises(TypeError, match="gama"):
+        DQNConfig.from_yaml(unknown)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "message"),
+    [
+        ({"learning_rate": 0}, "learning_rate"),
+        ({"gamma": 1.5}, "gamma"),
+        ({"batch_size": 0}, "batch_size"),
+        ({"max_grad_norm": 0}, "max_grad_norm"),
+        ({"buffer_capacity": 2, "batch_size": 4}, "buffer_capacity"),
+        ({"epsilon_start": 2}, "epsilon_start"),
+        ({"epsilon_end": -0.1}, "epsilon_end"),
+        ({"target_update_interval": 0}, "target_update_interval"),
+        ({"tau": 0}, "tau"),
+    ],
+)
+def test_config_rejects_invalid_values(overrides, message):
+    with pytest.raises(ValueError, match=message):
+        DQNConfig(**overrides)
+
+
+# Action selection
+
+
+def test_epsilon_decays_linearly_with_stored_transitions():
+    agent = make_agent(epsilon_start=1.0, epsilon_end=0.1, epsilon_decay_steps=10)
+    assert agent.epsilon == pytest.approx(1.0)
+
+    fill(agent, 5)
+    assert agent.epsilon == pytest.approx(0.55)
+
+    fill(agent, 5)
+    assert agent.epsilon == pytest.approx(0.1)
+
+    fill(agent, 10)
+    assert agent.epsilon == pytest.approx(0.1)
+
+
+def test_zero_decay_steps_uses_final_epsilon_immediately():
+    assert make_agent(epsilon_end=0.2, epsilon_decay_steps=0).epsilon == pytest.approx(0.2)
+
+
+def test_full_exploration_samples_every_valid_action():
+    agent = make_agent(epsilon_start=1.0, epsilon_end=1.0)
+    observation = np.zeros(OBSERVATION_DIM, dtype=np.int32)
+
+    actions = [agent.act(observation) for _ in range(200)]
+
+    assert set(actions) == set(range(NUM_ACTIONS))
+    assert all(isinstance(action, int) for action in actions)
+
+
+def test_zero_epsilon_selects_highest_q_value():
+    agent = make_agent(hidden_sizes=(), epsilon_start=0.0, epsilon_end=0.0)
+    set_constant_q_values(agent.online_network, [0.0, 2.0, 1.0])
+
+    assert agent.act(np.zeros(OBSERVATION_DIM)) == 1
+
+
+def test_evaluation_mode_is_greedy_and_training_mode_explores():
+    agent = make_agent(hidden_sizes=(), epsilon_start=1.0, epsilon_end=1.0)
+    set_constant_q_values(agent.online_network, [0.0, 0.0, 5.0])
+    observation = np.zeros(OBSERVATION_DIM)
+
+    assert agent.eval() is agent
+    assert not agent.training
+    assert not agent.online_network.training
+    assert {agent.act(observation) for _ in range(50)} == {2}
+
+    agent.train()
+    assert agent.training
+    assert agent.online_network.training
+    assert len({agent.act(observation) for _ in range(50)}) > 1
+
+
+def test_same_seed_gives_same_weights_and_actions():
+    first, second = make_agent(seed=3, epsilon_end=0.5), make_agent(seed=3, epsilon_end=0.5)
+    observation = np.ones(OBSERVATION_DIM, dtype=np.int32)
+
+    assert parameters_equal(first.online_network, second.online_network)
+    assert [first.act(observation) for _ in range(30)] == [
+        second.act(observation) for _ in range(30)
+    ]
+    assert not parameters_equal(first.online_network, make_agent(seed=4).online_network)
+
+
+def test_reset_with_seed_makes_exploration_repeatable():
+    agent = make_agent(epsilon_start=1.0, epsilon_end=1.0)
+    observation = np.zeros(OBSERVATION_DIM)
+
+    agent.reset(seed=11)
+    first = [agent.act(observation) for _ in range(20)]
+    agent.reset(seed=11)
+
+    assert [agent.act(observation) for _ in range(20)] == first
+
+
+# Bellman targets and loss
+
+
+def test_bellman_targets_stop_bootstrapping_only_on_termination():
+    agent = make_agent(hidden_sizes=(), gamma=0.9)
+    set_constant_q_values(agent.target_network, [1.0, 3.0, 2.0])
+    batch = make_batch(
+        rewards=[1.0, 1.0, 1.0, 0.5],
+        terminated=[0.0, 1.0, 0.0, 1.0],
+        truncated=[0.0, 0.0, 1.0, 1.0],
+    )
+
+    targets = agent.compute_targets(batch)
+
+    # max_a' Q_target = 3.0; truncated transitions still bootstrap.
+    torch.testing.assert_close(targets, torch.tensor([3.7, 1.0, 3.7, 0.5]))
+    assert not targets.requires_grad
+
+
+def test_bellman_targets_use_target_network_not_online_network():
+    agent = make_agent(hidden_sizes=(), gamma=1.0)
+    set_constant_q_values(agent.target_network, [1.0, 1.0, 1.0])
+    set_constant_q_values(agent.online_network, [9.0, 9.0, 9.0])
+
+    targets = agent.compute_targets(make_batch([0.0], [0.0], [0.0]))
+
+    torch.testing.assert_close(targets, torch.tensor([1.0]))
+
+
+def test_loss_is_huber_on_chosen_action():
+    agent = make_agent(hidden_sizes=())
+    set_constant_q_values(agent.online_network, [0.0, 0.0, 0.0])
+    batch = make_batch(rewards=[0.5, 3.0], terminated=[1.0, 1.0], truncated=[0.0, 0.0])
+
+    loss = agent.compute_loss(batch)
+
+    # Quadratic below 1 (0.5 * 0.5**2), linear above (3.0 - 0.5).
+    assert loss.item() == pytest.approx((0.125 + 2.5) / 2)
+
+
+# Learning updates
+
+
+def test_update_waits_for_enough_transitions():
+    agent = make_agent(batch_size=4, learning_starts=10)
+
+    fill(agent, 9)
+    assert agent.update() is None
+    assert agent.num_updates == 0
+
+    fill(agent, 1)
+    assert isinstance(agent.update(), float)
+    assert agent.num_updates == 1
+
+
+def test_update_uses_adam_and_changes_only_online_network():
+    agent = make_agent()
+    online_before = [parameter.clone() for parameter in agent.online_network.parameters()]
+    target_before = [parameter.clone() for parameter in agent.target_network.parameters()]
+    fill(agent, 20)
+
+    agent.update()
+
+    assert isinstance(agent.optimizer, torch.optim.Adam)
+    assert agent.optimizer.param_groups[0]["lr"] == SMALL_CONFIG.learning_rate
+    for before, after in zip(online_before, agent.online_network.parameters(), strict=True):
+        assert not torch.equal(before, after)
+    for before, after in zip(target_before, agent.target_network.parameters(), strict=True):
+        assert torch.equal(before, after)
+        assert not after.requires_grad
+
+
+def test_gradients_are_clipped_to_max_norm():
+    agent = make_agent(max_grad_norm=0.01)
+    fill(agent, 20, reward=1_000.0)
+
+    agent.update()
+
+    gradients = [parameter.grad for parameter in agent.online_network.parameters()]
+    total_norm = torch.linalg.vector_norm(torch.stack([g.norm() for g in gradients]))
+    assert total_norm.item() <= 0.01 * (1 + 1e-4)
+
+
+def test_agent_learns_rewarding_action_in_one_step_task():
+    agent = make_agent(seed=1, learning_rate=0.01, batch_size=16)
+    observation = np.array([1, 0, 0, 0], dtype=np.int32)
+    for index in range(60):
+        action = index % NUM_ACTIONS
+        agent.observe(observation, action, float(action == 2), observation, True, False)
+
+    for _ in range(300):
+        agent.update()
+
+    q_values = agent.online_network(torch.as_tensor(observation)).detach()
+    assert agent.eval().act(observation) == 2
+    torch.testing.assert_close(q_values, torch.tensor([0.0, 0.0, 1.0]), atol=0.1, rtol=0)
+
+
+# Target network synchronisation
+
+
+def test_target_network_starts_as_copy_of_online_network():
+    agent = make_agent()
+
+    assert parameters_equal(agent.online_network, agent.target_network)
+    assert agent.online_network is not agent.target_network
+
+
+def test_hard_sync_happens_every_target_update_interval():
+    agent = make_agent(target_update_interval=3, tau=1.0)
+    fill(agent, 20)
+
+    agent.update()
+    agent.update()
+    assert not parameters_equal(agent.online_network, agent.target_network)
+
+    agent.update()
+    assert parameters_equal(agent.online_network, agent.target_network)
+
+
+def test_soft_sync_moves_target_by_tau():
+    agent = make_agent(target_update_interval=1, tau=0.25)
+    fill(agent, 20)
+    target_before = [parameter.clone() for parameter in agent.target_network.parameters()]
+
+    agent.update()
+
+    for before, target, online in zip(
+        target_before,
+        agent.target_network.parameters(),
+        agent.online_network.parameters(),
+        strict=True,
+    ):
+        torch.testing.assert_close(target, before + 0.25 * (online - before))
+
+
+# Integration
+
+
+@pytest.mark.parametrize("device", DEVICES)
+def test_acts_and_learns_on_device(device):
+    agent = make_agent(device=device)
+    fill(agent, 20)
+
+    action = agent.act(np.zeros(OBSERVATION_DIM, dtype=np.int32))
+    loss = agent.update()
+
+    assert 0 <= action < NUM_ACTIONS
+    assert loss is not None
+    assert next(agent.online_network.parameters()).device.type == device
+
+
+def test_runs_a_grid_world_episode():
+    env = GridWorld(grid_size=3, num_agents=1, max_cycles=20)
+    agent = DQNAgent(
+        observation_dim=env.observation_space("agent_0").shape[0],
+        num_actions=env.action_space("agent_0").n,
+        config=replace(SMALL_CONFIG, hidden_sizes=(32,)),
+        seed=0,
+    )
+    observations, _ = env.reset(seed=0)
+
+    while env.agents:
+        observation = observations["agent_0"]
+        action = agent.act(observation)
+        observations, rewards, terminations, truncations, _ = env.step({"agent_0": action})
+        agent.observe(
+            observation,
+            action,
+            rewards["agent_0"],
+            observations["agent_0"],
+            terminations["agent_0"],
+            truncations["agent_0"],
+        )
+        agent.update()
+
+    assert agent.num_steps == len(agent.replay_buffer) > 0
+
+
+def test_config_round_trips_through_dict():
+    config = DQNConfig.from_yaml(CONFIG_PATH)
+
+    assert DQNConfig(**config.to_dict()) == config
