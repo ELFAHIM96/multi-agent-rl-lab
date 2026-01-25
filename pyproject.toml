@@ -48,7 +48,15 @@ select = [
 ]
 
 [tool.ruff.lint.isort]
-known-first-party = ["agents", "environments", "evaluation", "models", "training", "utils"]
+known-first-party = [
+    "agents",
+    "algorithms",
+    "environments",
+    "evaluation",
+    "models",
+    "training",
+    "utils",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
