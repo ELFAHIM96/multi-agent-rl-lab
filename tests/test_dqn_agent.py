@@ -322,6 +322,26 @@ def test_soft_sync_moves_target_by_tau():
         torch.testing.assert_close(target, before + 0.25 * (online - before))
 
 
+# Checkpoints
+
+
+def test_state_dict_restores_learned_state_into_another_agent():
+    trained = make_agent(seed=0, target_update_interval=2)
+    fill(trained, 20)
+    for _ in range(3):
+        trained.update()
+    restored = make_agent(seed=1, target_update_interval=2)
+
+    restored.load_state_dict(trained.state_dict())
+
+    assert parameters_equal(restored.online_network, trained.online_network)
+    assert parameters_equal(restored.target_network, trained.target_network)
+    assert (restored.num_steps, restored.num_updates) == (20, 3)
+    assert restored.epsilon == trained.epsilon
+    assert restored.optimizer.state_dict()["state"][0]["step"] == 3
+    assert len(restored.replay_buffer) == 0
+
+
 # Integration
 
 

@@ -1,7 +1,7 @@
 """Independent DQN: one separate DQN learner per agent of a multi-agent environment."""
 
 from collections.abc import Mapping
-from typing import Self
+from typing import Any, Self
 
 import numpy as np
 import torch
@@ -129,6 +129,19 @@ class IndependentDQN:
         for learning.
         """
         return {agent: learner.update() for agent, learner in self._learners.items()}
+
+    def state_dict(self) -> dict[str, dict[str, Any]]:
+        """Return every learner's :meth:`DQNAgent.state_dict`, keyed by agent name."""
+        return {agent: learner.state_dict() for agent, learner in self._learners.items()}
+
+    def load_state_dict(self, state: Mapping[str, dict[str, Any]]) -> None:
+        """Restore a state produced by :meth:`state_dict` for exactly the same agents."""
+        if set(state) != set(self._learners):
+            raise ValueError(
+                f"checkpoint agents {sorted(state)} do not match {sorted(self._learners)}"
+            )
+        for agent, learner in self._learners.items():
+            learner.load_state_dict(state[agent])
 
     def reset(self, seed: int | None = None) -> None:
         """Reseed every learner's exploration from ``seed``; learned state is kept."""

@@ -209,6 +209,28 @@ class DQNAgent(BaseAgent):
         next_values = self.target_network(batch.next_observations).max(dim=1).values
         return batch.rewards + self.config.gamma * (1.0 - batch.terminated) * next_values
 
+    def state_dict(self) -> dict[str, Any]:
+        """Return the learned state: both networks, the optimiser and the step counters.
+
+        The replay buffer and random generators are not included, so a checkpoint
+        restores what the agent has learned but not its exact exploration stream.
+        """
+        return {
+            "online_network": self.online_network.state_dict(),
+            "target_network": self.target_network.state_dict(),
+            "optimizer": self.optimizer.state_dict(),
+            "num_steps": self.num_steps,
+            "num_updates": self.num_updates,
+        }
+
+    def load_state_dict(self, state: dict[str, Any]) -> None:
+        """Restore a state produced by :meth:`state_dict`."""
+        self.online_network.load_state_dict(state["online_network"])
+        self.target_network.load_state_dict(state["target_network"])
+        self.optimizer.load_state_dict(state["optimizer"])
+        self.num_steps = int(state["num_steps"])
+        self.num_updates = int(state["num_updates"])
+
     @torch.no_grad()
     def sync_target_network(self) -> None:
         """Move target weights towards online weights: ``target += tau * (online - target)``.

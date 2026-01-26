@@ -1,0 +1,20 @@
+training:
+  num_episodes: 500
+  seed: 0  # null for a different, unreproducible run each time
+
+  # auto picks CUDA, then MPS, then CPU; or name one of cpu, cuda, cuda:<index>, mps
+  device: auto
+
+  # Environment steps between learning updates (each update trains every agent once)
+  train_frequency: 1
+
+  # Episodes between progress log lines
+  log_interval: 10
+  # Number of recent episodes the logged success rate is averaged over
+  success_window: 100
+
+  # Episodes between checkpoints; the final episode is always saved, 0 saves only it
+  checkpoint_interval: 100
+
+  # Receives config.yaml, metrics.csv and checkpoints/
+  output_dir: results/idqn_grid_world

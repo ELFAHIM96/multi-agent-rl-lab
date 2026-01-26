@@ -352,3 +352,29 @@ def test_evaluation_episode_runs_greedily_without_storing():
         observations, _, _, _, _ = env.step(idqn.act(observations))
 
     assert all(len(idqn[agent].replay_buffer) == 0 for agent in idqn.agents)
+
+
+# Checkpoints
+
+
+def test_state_dict_restores_every_learner():
+    trained = make_idqn(num_agents=2, seed=0)
+    for _ in range(4):
+        observe_step(trained, trained.agents)
+    trained.update()
+    restored = make_idqn(num_agents=2, seed=1)
+
+    restored.load_state_dict(trained.state_dict())
+
+    for agent in trained.agents:
+        assert all_equal(
+            parameters(restored[agent].online_network), parameters(trained[agent].online_network)
+        )
+        assert restored[agent].num_updates == 1
+
+
+def test_load_state_dict_rejects_different_agents():
+    state = make_idqn(num_agents=2).state_dict()
+
+    with pytest.raises(ValueError, match="do not match"):
+        make_idqn(num_agents=3).load_state_dict(state)
