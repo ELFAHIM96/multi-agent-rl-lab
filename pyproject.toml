@@ -25,6 +25,9 @@ dev = [
     "ruff",
     "build",
 ]
+notebooks = [
+    "ipykernel",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]
