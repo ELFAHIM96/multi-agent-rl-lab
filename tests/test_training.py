@@ -367,3 +367,10 @@ def test_training_script_runs_a_short_experiment(tmp_path):
     assert saved["training"]["seed"] == 3
     assert saved["training"]["output_dir"] == str(output_dir)
     assert not (tmp_path / "unused").exists()
+
+
+def test_output_dir_placeholder_is_filled_with_the_seed(tmp_path):
+    trainer = Trainer(make_config(tmp_path / "seed_{seed}", seed=7))
+
+    assert trainer.output_dir == tmp_path / "seed_7"
+    assert Trainer(make_config(tmp_path), output_dir=tmp_path / "x").output_dir == tmp_path / "x"

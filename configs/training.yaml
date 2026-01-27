@@ -16,5 +16,6 @@ training:
   # Episodes between checkpoints; the final episode is always saved, 0 saves only it
   checkpoint_interval: 100
 
-  # Receives config.yaml, metrics.csv and checkpoints/
-  output_dir: results/idqn_grid_world
+  # Receives config.yaml, metrics.csv and checkpoints/; {seed} becomes the run's seed,
+  # so runs with different seeds land in separate directories
+  output_dir: results/idqn_grid_world/seed_{seed}

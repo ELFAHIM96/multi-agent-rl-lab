@@ -1,0 +1,24 @@
+evaluation:
+  # Evaluation episodes per algorithm and per training run
+  num_episodes: 100
+  # Seeds the evaluation episodes. Their environment seeds come from a range training
+  # never uses, and every algorithm and run plays exactly the same episodes.
+  seed: 0
+
+  # Any of random, greedy, idqn
+  algorithms: [random, greedy, idqn]
+
+  # Glob patterns of training run directories (each with config.yaml and checkpoints/),
+  # e.g. as written by: scripts/train.py --seed <n>
+  runs: ["results/idqn_grid_world/seed_*"]
+  # latest, or a checkpoint file name such as episode_000100.pt
+  checkpoint: latest
+
+  # auto, cpu, cuda or mps; CPU is fastest for single-observation inference
+  device: cpu
+
+  # Episodes in the rolling mean of the training learning curves
+  learning_curve_window: 20
+
+  # Receives episodes.csv, runs.csv, summary.csv, comparison.png, learning_curves.png
+  output_dir: results/benchmark

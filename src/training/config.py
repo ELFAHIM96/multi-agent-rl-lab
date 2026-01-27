@@ -37,7 +37,7 @@ class TrainingConfig:
     log_interval: int = 10
     success_window: int = 100
     checkpoint_interval: int = 100
-    output_dir: str = "results/idqn_grid_world"
+    output_dir: str = "results/idqn_grid_world/seed_{seed}"
 
     def __post_init__(self) -> None:
         checks = {

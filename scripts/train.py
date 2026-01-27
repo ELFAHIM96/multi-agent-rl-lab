@@ -49,7 +49,8 @@ def main(argv: list[str] | None = None) -> None:
     training = replace(
         config.training, **{key: value for key, value in overrides.items() if value is not None}
     )
-    history = Trainer(replace(config, training=training)).train()
+    trainer = Trainer(replace(config, training=training))
+    history = trainer.train()
 
     final = history[-1]
     logging.info(
@@ -57,7 +58,7 @@ def main(argv: list[str] | None = None) -> None:
         final.episode,
         final.success_rate,
         min(training.success_window, final.episode),
-        training.output_dir,
+        trainer.output_dir,
     )
 
 

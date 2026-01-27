@@ -3,10 +3,9 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from agents.base_agent import BaseAgent
-from agents.greedy_agent import GreedyAgent
-from agents.random_agent import RandomAgent
 from environments.grid_world import GridWorld
+from evaluation.policies import BASELINES, make_baseline
+from evaluation.runner import evaluate
 
 
 @dataclass(frozen=True)
@@ -18,46 +17,6 @@ class EvaluationResult:
     success_rate: float
 
 
-def _evaluate_policy(
-    agent_type: type[BaseAgent],
-    episode_seeds: Sequence[int],
-    grid_size: int,
-    num_agents: int,
-    max_cycles: int,
-) -> EvaluationResult:
-    env = GridWorld(grid_size=grid_size, num_agents=num_agents, max_cycles=max_cycles)
-    policies = {agent: agent_type() for agent in env.possible_agents}
-    cumulative_rewards: list[float] = []
-    episode_lengths: list[int] = []
-    successes = 0
-
-    for seed in episode_seeds:
-        observations, _ = env.reset(seed=seed)
-        for index, agent in enumerate(env.possible_agents):
-            policies[agent].reset(seed=seed + index)
-
-        episode_reward = 0.0
-        episode_length = 0
-        succeeded = False
-        while env.agents:
-            actions = {agent: policies[agent].act(observations[agent]) for agent in env.agents}
-            observations, rewards, terminations, _, _ = env.step(actions)
-            episode_reward += sum(rewards.values()) / len(rewards)
-            episode_length += 1
-            succeeded = all(terminations.values())
-
-        cumulative_rewards.append(episode_reward)
-        episode_lengths.append(episode_length)
-        successes += int(succeeded)
-
-    episode_count = len(episode_seeds)
-    return EvaluationResult(
-        mean_cumulative_reward=sum(cumulative_rewards) / episode_count,
-        mean_episode_length=sum(episode_lengths) / episode_count,
-        success_rate=successes / episode_count,
-    )
-
-
 def evaluate_baselines(
     episode_seeds: Sequence[int],
     grid_size: int = 5,
@@ -67,16 +26,23 @@ def evaluate_baselines(
     """Compare both baselines using the same environment seed for each episode.
 
     Cumulative reward is averaged across agents within each episode, then averaged
-    across episodes.
+    across episodes. For CSV export, several runs and charts, use
+    :func:`evaluation.benchmark.run_benchmark`.
     """
     if not episode_seeds:
         raise ValueError("episode_seeds must contain at least one seed")
 
-    baselines: dict[str, type[BaseAgent]] = {"random": RandomAgent, "greedy": GreedyAgent}
-    return {
-        name: _evaluate_policy(agent_type, episode_seeds, grid_size, num_agents, max_cycles)
-        for name, agent_type in baselines.items()
-    }
+    env = GridWorld(grid_size=grid_size, num_agents=num_agents, max_cycles=max_cycles)
+    results = {}
+    for name in BASELINES:
+        episodes = evaluate(env, make_baseline(name, env.possible_agents), episode_seeds, name)
+        count = len(episodes)
+        results[name] = EvaluationResult(
+            mean_cumulative_reward=sum(episode.reward for episode in episodes) / count,
+            mean_episode_length=sum(episode.length for episode in episodes) / count,
+            success_rate=sum(episode.success for episode in episodes) / count,
+        )
+    return results
 
 
 def main() -> None:

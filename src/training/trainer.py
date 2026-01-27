@@ -22,6 +22,9 @@ logger = logging.getLogger(__name__)
 CONFIG_FILE = "config.yaml"
 METRICS_FILE = "metrics.csv"
 CHECKPOINT_DIR = "checkpoints"
+# Training episodes reset the environment with seeds below this bound; evaluation
+# draws its seeds from above it, so the two never share an episode.
+TRAINING_SEED_BOUND = 2**31
 
 
 class Trainer:
@@ -53,10 +56,13 @@ class Trainer:
 
         Args:
             config: The experiment to run.
-            output_dir: Where to write results; defaults to ``config.training.output_dir``.
+            output_dir: Where to write results; defaults to ``config.training.output_dir``
+                with any ``{seed}`` placeholder replaced by the run's seed.
         """
         self.config = config
-        self.output_dir = Path(output_dir or config.training.output_dir)
+        self.output_dir = Path(
+            output_dir or config.training.output_dir.format(seed=config.training.seed)
+        )
         self.device = select_device(config.training.device)
 
         seed = config.training.seed
@@ -109,7 +115,8 @@ class Trainer:
     def run_episode(self) -> EpisodeMetrics:
         """Play one training episode, storing transitions and learning as it goes."""
         settings = self.config.training
-        observations, _ = self.env.reset(seed=int(self._environment_rng.integers(2**31)))
+        seed = int(self._environment_rng.integers(TRAINING_SEED_BOUND))
+        observations, _ = self.env.reset(seed=seed)
         returns = dict.fromkeys(self.env.possible_agents, 0.0)
         terminated_agents: set[str] = set()
         losses: list[float] = []
