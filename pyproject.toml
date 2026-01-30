@@ -59,6 +59,7 @@ known-first-party = [
     "models",
     "training",
     "utils",
+    "visualization",
 ]
 
 [tool.pytest.ini_options]

@@ -1,7 +1,7 @@
 """Evaluation episodes: run a fixed policy on a fixed list of environment seeds."""
 
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass
 
 import numpy as np
@@ -54,11 +54,33 @@ class EpisodeResult:
         return asdict(self)
 
 
-def run_episode(env: GridWorld, policy: MultiAgentPolicy, seed: int) -> tuple[float, int, bool]:
+@dataclass(frozen=True)
+class Step:
+    """One simultaneous environment step, as passed to a ``run_episode`` callback."""
+
+    observations: Mapping[str, np.ndarray]
+    actions: Mapping[str, int]
+    rewards: Mapping[str, float]
+    next_observations: Mapping[str, np.ndarray]
+    terminations: Mapping[str, bool]
+    truncations: Mapping[str, bool]
+
+
+StepCallback = Callable[[Step], None]
+
+
+def run_episode(
+    env: GridWorld,
+    policy: MultiAgentPolicy,
+    seed: int,
+    on_step: StepCallback | None = None,
+) -> tuple[float, int, bool]:
     """Play one episode without learning and return its reward, length and success.
 
     ``policy`` is reset with the episode's seed, so a stochastic policy such as the
     random baseline makes the same choices whenever the same seed comes back.
+    ``on_step``, if given, receives every :class:`Step`, for example to record a
+    trajectory; it observes the episode without changing it.
     """
     observations, _ = env.reset(seed=seed)
     policy.reset(seed=seed)
@@ -68,7 +90,12 @@ def run_episode(env: GridWorld, policy: MultiAgentPolicy, seed: int) -> tuple[fl
 
     while env.agents:
         actions = policy.act({agent: observations[agent] for agent in env.agents})
-        observations, rewards, terminations, _, _ = env.step(actions)
+        next_observations, rewards, terminations, truncations, _ = env.step(actions)
+        if on_step is not None:
+            on_step(
+                Step(observations, actions, rewards, next_observations, terminations, truncations)
+            )
+        observations = next_observations
         length += 1
         for agent, reward in rewards.items():
             returns[agent] += reward
