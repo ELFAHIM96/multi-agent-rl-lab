@@ -1,5 +1,12 @@
+# Experiment outputs: data, images and checkpoints are never committed
 *.csv
 /results/
+*.png
+*.jpg
+*.jpeg
+*.gif
+*.pt
+*.pth
 # Python
 __pycache__/
 *.py[cod]
