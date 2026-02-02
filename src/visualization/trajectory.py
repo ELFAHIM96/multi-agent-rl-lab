@@ -1,8 +1,8 @@
 """Record GridWorld episodes as trajectories that can be drawn and animated.
 
-Recording only reads what the agents observe, so it needs no access to the
-environment's internals: a GridWorld observation is ``(row, column, goal_row,
-goal_column)``. Episodes are played by :func:`evaluation.runner.run_episode`, the
+Recording only reads what the agents observe, decoded with
+:func:`environments.grid_world.decode_observation`, so it needs no access to the
+environment's internals. Episodes are played by :func:`evaluation.runner.run_episode`, the
 same loop the benchmark uses, so a recorded episode is exactly an evaluated one.
 """
 
@@ -11,21 +11,14 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from environments.grid_world import GridWorld
+from environments.grid_world import Cell, GridWorld, decode_observation
+from environments.rollout import Step
 from evaluation.policies import MultiAgentPolicy
-from evaluation.runner import Step, run_episode
-
-Cell = tuple[int, int]
+from evaluation.runner import run_episode
 
 RUNNING = "running"
 SUCCESS = "success"
 TIME_LIMIT = "time limit"
-
-
-def _cells(observation: np.ndarray) -> tuple[Cell, Cell]:
-    """Split a GridWorld observation into the agent's cell and its goal cell."""
-    row, column, goal_row, goal_column = (int(value) for value in observation)
-    return (row, column), (goal_row, goal_column)
 
 
 @dataclass(frozen=True)
@@ -124,7 +117,7 @@ class _Recorder:
         previous = self.frames[-1]
         positions, goals = dict(previous.positions), dict(previous.goals)
         for agent, observation in step.next_observations.items():
-            positions[agent], goals[agent] = _cells(observation)
+            positions[agent], goals[agent] = decode_observation(observation)
         rewards = dict(previous.rewards)
         for agent, reward in step.rewards.items():
             rewards[agent] += float(reward)
@@ -144,7 +137,9 @@ class _Recorder:
 
     @staticmethod
     def _first_frame(observations: Mapping[str, np.ndarray]) -> Frame:
-        cells = {agent: _cells(observation) for agent, observation in observations.items()}
+        cells = {
+            agent: decode_observation(observation) for agent, observation in observations.items()
+        }
         return Frame(
             step=0,
             positions={agent: cell for agent, (cell, _) in cells.items()},

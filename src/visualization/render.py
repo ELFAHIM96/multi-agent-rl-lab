@@ -14,27 +14,21 @@ from matplotlib.axes import Axes
 from matplotlib.lines import Line2D
 from matplotlib.patches import Circle, Rectangle
 
-from evaluation.plots import ALGORITHM_LABELS
+from evaluation.policies import ALGORITHM_LABELS
+from utils.style import (
+    BASELINE,
+    CATEGORICAL_COLORS,
+    GRIDLINE,
+    INK,
+    LIGHT_FILLS,
+    SECONDARY_INK,
+    SURFACE,
+)
 from visualization.trajectory import Trajectory
 
 # Categorical palette in fixed order; an agent's colour follows its index.
-AGENT_COLORS = (
-    "#257de0",  # blue
-    "#f47230",  # orange
-    "#00b894",  # aqua
-    "#f2a600",  # yellow
-    "#ee7fac",  # magenta
-    "#008a17",  # green
-    "#6a4ce2",  # violet
-    "#ec4647",  # red
-)
+AGENT_COLORS = CATEGORICAL_COLORS
 MAX_AGENTS = len(AGENT_COLORS)
-DARK_LABEL_COLORS = {"#f2a600"}  # fills too light for a white label
-INK = "#191919"
-SECONDARY_INK = "#666666"
-GRIDLINE = "#e7e7e7"
-BORDER = "#c2c2c2"
-SURFACE = "#ffffff"
 
 AGENT_RADIUS = 0.22
 GOAL_SIZE = 0.8
@@ -98,7 +92,7 @@ def draw_frame(axes: Axes, trajectory: Trajectory, index: int) -> None:
     lines = [line - 0.5 for line in range(1, size)]
     axes.hlines(lines, -0.5, size - 0.5, color=GRIDLINE, linewidth=0.8, zorder=0)
     axes.vlines(lines, -0.5, size - 0.5, color=GRIDLINE, linewidth=0.8, zorder=0)
-    axes.add_patch(Rectangle((-0.5, -0.5), size, size, fill=False, edgecolor=BORDER, linewidth=1))
+    axes.add_patch(Rectangle((-0.5, -0.5), size, size, fill=False, edgecolor=BASELINE, linewidth=1))
 
     for number, agent in enumerate(agents):
         color = colors[agent]
@@ -168,7 +162,7 @@ def draw_frame(axes: Axes, trajectory: Trajectory, index: int) -> None:
             column + dx,
             row + dy,
             str(number),
-            color=INK if color in DARK_LABEL_COLORS else SURFACE,
+            color=INK if color in LIGHT_FILLS else SURFACE,
             fontsize=8,
             fontweight="bold",
             ha="center",

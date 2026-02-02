@@ -1,6 +1,5 @@
 """Multi-agent policies under evaluation: the baselines and trained IDQN runs."""
 
-import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Protocol
@@ -14,14 +13,15 @@ from agents.random_agent import RandomAgent
 from algorithms.idqn import IndependentDQN
 from environments.grid_world import GridWorld
 from training.config import ExperimentConfig
-from training.trainer import CHECKPOINT_DIR, CONFIG_FILE, load_checkpoint
+from training.trainer import CONFIG_FILE, LATEST, load_checkpoint, resolve_checkpoint
+from utils.seeding import spawn_seeds
 
 BASELINES: dict[str, type[BaseAgent]] = {"random": RandomAgent, "greedy": GreedyAgent}
 IDQN = "idqn"
 ALGORITHMS = (*BASELINES, IDQN)
-LATEST = "latest"
-
-_CHECKPOINT_PATTERN = re.compile(r"episode_(\d+)\.pt")
+# Trained runs are reported under the variant they were trained with.
+IDDQN = "iddqn"
+ALGORITHM_LABELS = {"random": "Random", "greedy": "Greedy", IDQN: "IDQN", IDDQN: "Double IDQN"}
 
 
 class MultiAgentPolicy(Protocol):
@@ -58,9 +58,9 @@ class IndependentPolicy:
             for agent in self._agents.values():
                 agent.reset()
             return
-        agent_seeds = np.random.SeedSequence(seed).spawn(len(self._agents))
+        agent_seeds = spawn_seeds(seed, len(self._agents))
         for agent, agent_seed in zip(self._agents.values(), agent_seeds, strict=True):
-            agent.reset(seed=int(agent_seed.generate_state(1)[0]))
+            agent.reset(seed=agent_seed)
 
 
 def make_baseline(name: str, agents: Sequence[str]) -> IndependentPolicy:
@@ -68,28 +68,6 @@ def make_baseline(name: str, agents: Sequence[str]) -> IndependentPolicy:
     if name not in BASELINES:
         raise ValueError(f"unknown baseline '{name}'; expected one of {sorted(BASELINES)}")
     return IndependentPolicy({agent: BASELINES[name]() for agent in agents})
-
-
-def latest_checkpoint(run_dir: str | Path) -> Path:
-    """Return the checkpoint of a training run with the highest episode number."""
-    checkpoints = {
-        int(match.group(1)): path
-        for path in (Path(run_dir) / CHECKPOINT_DIR).glob("episode_*.pt")
-        if (match := _CHECKPOINT_PATTERN.fullmatch(path.name))
-    }
-    if not checkpoints:
-        raise FileNotFoundError(f"no checkpoints in {Path(run_dir) / CHECKPOINT_DIR}")
-    return checkpoints[max(checkpoints)]
-
-
-def resolve_checkpoint(run_dir: str | Path, checkpoint: str = LATEST) -> Path:
-    """Return ``run_dir``'s latest checkpoint, or the one named ``checkpoint``."""
-    if checkpoint == LATEST:
-        return latest_checkpoint(run_dir)
-    path = Path(run_dir) / CHECKPOINT_DIR / checkpoint
-    if not path.is_file():
-        raise FileNotFoundError(f"checkpoint not found: {path}")
-    return path
 
 
 def load_idqn(
@@ -124,3 +102,8 @@ def load_idqn(
     )
     load_checkpoint(resolve_checkpoint(run_dir, checkpoint), algorithm, device=device)
     return algorithm.eval()
+
+
+def trained_algorithm(policy: IndependentDQN) -> str:
+    """Return ``"iddqn"`` for a run trained with Double DQN, otherwise ``"idqn"``."""
+    return IDDQN if policy[policy.agents[0]].config.double_dqn else IDQN

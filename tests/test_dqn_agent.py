@@ -72,6 +72,7 @@ def test_config_file_loads_with_expected_values():
     assert config.batch_size == 64
     assert config.target_update_interval == 500
     assert config.tau == 1.0
+    assert config.double_dqn is False
 
 
 def test_config_file_keeps_defaults_for_missing_keys_and_rejects_unknown_keys(tmp_path):
@@ -97,6 +98,7 @@ def test_config_file_keeps_defaults_for_missing_keys_and_rejects_unknown_keys(tm
         ({"epsilon_end": -0.1}, "epsilon_end"),
         ({"target_update_interval": 0}, "target_update_interval"),
         ({"tau": 0}, "tau"),
+        ({"double_dqn": "false"}, "double_dqn"),
     ],
 )
 def test_config_rejects_invalid_values(overrides, message):
@@ -213,6 +215,88 @@ def test_bellman_targets_use_target_network_not_online_network():
     targets = agent.compute_targets(make_batch([0.0], [0.0], [0.0]))
 
     torch.testing.assert_close(targets, torch.tensor([1.0]))
+
+
+def test_double_dqn_is_enabled_from_yaml(tmp_path):
+    path = tmp_path / "ddqn.yaml"
+    path.write_text("dqn:\n  double_dqn: true\n")
+
+    assert DQNConfig.from_yaml(path).double_dqn is True
+
+
+def test_double_dqn_targets_select_with_online_network_and_evaluate_with_target():
+    agent = make_agent(hidden_sizes=(), gamma=0.9, double_dqn=True)
+    set_constant_q_values(agent.online_network, [1.0, 5.0, 2.0])  # selects action 1
+    set_constant_q_values(agent.target_network, [10.0, 3.0, 7.0])  # values it at 3
+    batch = make_batch(
+        rewards=[1.0, 1.0, 1.0, 0.5],
+        terminated=[0.0, 1.0, 0.0, 1.0],
+        truncated=[0.0, 0.0, 1.0, 1.0],
+    )
+
+    targets = agent.compute_targets(batch)
+
+    # Q_target(s', argmax_a Q_online(s', a)) = 3.0, not max_a Q_target(s', a) = 10.0;
+    # terminated transitions stop bootstrapping, truncated ones still bootstrap.
+    torch.testing.assert_close(targets, torch.tensor([3.7, 1.0, 3.7, 0.5]))
+    assert not targets.requires_grad
+
+
+def test_standard_dqn_targets_use_the_target_maximum_for_the_same_networks():
+    agent = make_agent(hidden_sizes=(), gamma=0.9, double_dqn=False)
+    set_constant_q_values(agent.online_network, [1.0, 5.0, 2.0])
+    set_constant_q_values(agent.target_network, [10.0, 3.0, 7.0])
+
+    targets = agent.compute_targets(make_batch([1.0], [0.0], [0.0]))
+
+    torch.testing.assert_close(targets, torch.tensor([1.0 + 0.9 * 10.0]))
+
+
+def test_double_dqn_selects_the_next_action_of_each_transition():
+    agent = make_agent(hidden_sizes=(), gamma=1.0, double_dqn=True)
+    online_layer = agent.online_network.layers[-1]
+    with torch.no_grad():
+        # Q_online(s', a) = s'[a]: the selected action is the hot entry of s'.
+        online_layer.weight.copy_(torch.eye(NUM_ACTIONS, OBSERVATION_DIM))
+        online_layer.bias.zero_()
+    set_constant_q_values(agent.target_network, [10.0, 3.0, 7.0])
+    batch = make_batch(rewards=[0.0, 0.0], terminated=[0.0, 0.0], truncated=[0.0, 0.0])._replace(
+        next_observations=torch.tensor([[0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]),
+    )
+
+    targets = agent.compute_targets(batch)
+
+    torch.testing.assert_close(targets, torch.tensor([3.0, 7.0]))
+
+
+def test_double_dqn_equals_dqn_while_both_networks_agree():
+    double = make_agent(seed=3, double_dqn=True)
+    standard = make_agent(seed=3, double_dqn=False)
+    batch = make_batch(rewards=[0.5] * 8, terminated=[0.0] * 8, truncated=[0.0] * 8)._replace(
+        next_observations=torch.randn(
+            8, OBSERVATION_DIM, generator=torch.Generator().manual_seed(0)
+        ),
+    )
+
+    # A fresh target network is a copy of the online network, so both pick the same
+    # next action and Double DQN's target equals the standard maximum.
+    torch.testing.assert_close(double.compute_targets(batch), standard.compute_targets(batch))
+
+
+def test_double_dqn_update_trains_the_online_network():
+    agent = make_agent(double_dqn=True)
+    fill(agent, 20)
+    target_before = [parameter.clone() for parameter in agent.target_network.parameters()]
+    online_before = [parameter.clone() for parameter in agent.online_network.parameters()]
+
+    loss = agent.update()
+
+    assert loss is not None
+    assert np.isfinite(loss)
+    online_after = list(agent.online_network.parameters())
+    assert any(not torch.equal(a, b) for a, b in zip(online_before, online_after, strict=True))
+    for before, after in zip(target_before, agent.target_network.parameters(), strict=True):
+        assert torch.equal(before, after)
 
 
 def test_loss_is_huber_on_chosen_action():

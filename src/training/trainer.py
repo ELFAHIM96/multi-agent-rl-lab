@@ -2,6 +2,7 @@
 
 import logging
 import math
+import re
 from collections import deque
 from pathlib import Path
 from typing import Any
@@ -12,19 +13,19 @@ import yaml
 
 from algorithms.idqn import IndependentDQN
 from environments.grid_world import GridWorld
+from environments.rollout import Step, play_episode
 from training.config import ExperimentConfig
 from training.metrics import CSVMetricsWriter, EpisodeMetrics
 from utils.device import select_device
-from utils.seeding import seed_everything
+from utils.seeding import TRAINING_SEED_BOUND, seed_everything
 
 logger = logging.getLogger(__name__)
 
 CONFIG_FILE = "config.yaml"
 METRICS_FILE = "metrics.csv"
 CHECKPOINT_DIR = "checkpoints"
-# Training episodes reset the environment with seeds below this bound; evaluation
-# draws its seeds from above it, so the two never share an episode.
-TRAINING_SEED_BOUND = 2**31
+LATEST = "latest"
+_CHECKPOINT_PATTERN = re.compile(r"episode_(\d+)\.pt")
 
 
 class Trainer:
@@ -91,8 +92,9 @@ class Trainer:
         self.save_config()
         self.algorithm.train()
         logger.info(
-            "Training %d agents on %s for %d episodes; writing to %s",
+            "Training %d %s agents on %s for %d episodes; writing to %s",
             len(self.algorithm.agents),
+            "Double DQN" if self.config.agent.double_dqn else "DQN",
             self.device,
             settings.num_episodes,
             self.output_dir,
@@ -114,43 +116,36 @@ class Trainer:
 
     def run_episode(self) -> EpisodeMetrics:
         """Play one training episode, storing transitions and learning as it goes."""
-        settings = self.config.training
-        seed = int(self._environment_rng.integers(TRAINING_SEED_BOUND))
-        observations, _ = self.env.reset(seed=seed)
-        returns = dict.fromkeys(self.env.possible_agents, 0.0)
-        terminated_agents: set[str] = set()
+        train_frequency = self.config.training.train_frequency
         losses: list[float] = []
-        length = 0
 
-        while self.env.agents:
-            # Only agents still in the episode act; all of them act at the same time.
-            actions = self.algorithm.act({agent: observations[agent] for agent in self.env.agents})
-            next_observations, rewards, terminations, truncations, _ = self.env.step(actions)
+        def learn(step: Step) -> None:
             self.algorithm.observe(
-                observations, actions, rewards, next_observations, terminations, truncations
+                step.observations,
+                step.actions,
+                step.rewards,
+                step.next_observations,
+                step.terminations,
+                step.truncations,
             )
-            length += 1
             self.total_steps += 1
-            if self.total_steps % settings.train_frequency == 0:
+            if self.total_steps % train_frequency == 0:
                 losses.extend(loss for loss in self.algorithm.update().values() if loss is not None)
 
-            for agent, reward in rewards.items():
-                returns[agent] += reward
-            terminated_agents.update(agent for agent, done in terminations.items() if done)
-            observations = next_observations
+        seed = int(self._environment_rng.integers(TRAINING_SEED_BOUND))
+        outcome = play_episode(self.env, self.algorithm.act, seed, on_step=learn)
 
-        success = terminated_agents == set(self.env.possible_agents)
-        self._recent_successes.append(success)
+        self._recent_successes.append(outcome.success)
         self.episodes_completed += 1
         return EpisodeMetrics(
             episode=self.episodes_completed,
             total_steps=self.total_steps,
-            episode_length=length,
-            episode_reward=sum(returns.values()) / len(returns),
-            agent_rewards=returns,
+            episode_length=outcome.length,
+            episode_reward=outcome.reward,
+            agent_rewards=outcome.returns,
             loss=sum(losses) / len(losses) if losses else math.nan,
             epsilon=float(np.mean([self.algorithm[a].epsilon for a in self.algorithm.agents])),
-            success=success,
+            success=outcome.success,
             success_rate=sum(self._recent_successes) / len(self._recent_successes),
         )
 
@@ -163,7 +158,7 @@ class Trainer:
 
     def save_checkpoint(self) -> Path:
         """Save every learner's state after the current episode and return the file path."""
-        path = self.output_dir / CHECKPOINT_DIR / f"episode_{self.episodes_completed:06d}.pt"
+        path = self.output_dir / CHECKPOINT_DIR / checkpoint_name(self.episodes_completed)
         path.parent.mkdir(parents=True, exist_ok=True)
         torch.save(
             {
@@ -201,3 +196,30 @@ def load_checkpoint(
     checkpoint = torch.load(path, map_location=device, weights_only=True)
     algorithm.load_state_dict(checkpoint["agents"])
     return checkpoint
+
+
+def checkpoint_name(episode: int) -> str:
+    """Return the file name of the checkpoint saved after ``episode``."""
+    return f"episode_{episode:06d}.pt"
+
+
+def latest_checkpoint(run_dir: str | Path) -> Path:
+    """Return the checkpoint of a training run with the highest episode number."""
+    checkpoints = {
+        int(match.group(1)): path
+        for path in (Path(run_dir) / CHECKPOINT_DIR).glob("episode_*.pt")
+        if (match := _CHECKPOINT_PATTERN.fullmatch(path.name))
+    }
+    if not checkpoints:
+        raise FileNotFoundError(f"no checkpoints in {Path(run_dir) / CHECKPOINT_DIR}")
+    return checkpoints[max(checkpoints)]
+
+
+def resolve_checkpoint(run_dir: str | Path, checkpoint: str = LATEST) -> Path:
+    """Return ``run_dir``'s latest checkpoint, or the one named ``checkpoint``."""
+    if checkpoint == LATEST:
+        return latest_checkpoint(run_dir)
+    path = Path(run_dir) / CHECKPOINT_DIR / checkpoint
+    if not path.is_file():
+        raise FileNotFoundError(f"checkpoint not found: {path}")
+    return path

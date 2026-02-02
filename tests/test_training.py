@@ -16,7 +16,7 @@ from algorithms.idqn import IndependentDQN
 from environments.grid_world import GridWorld
 from training.config import ExperimentConfig, TrainingConfig, load_yaml_section
 from training.metrics import CSVMetricsWriter, EpisodeMetrics, metric_columns
-from training.trainer import Trainer, load_checkpoint
+from training.trainer import Trainer, checkpoint_name, load_checkpoint
 from utils.replay_buffer import ReplayBatch
 
 ROOT = Path(__file__).parents[1]
@@ -288,7 +288,7 @@ def test_checkpoints_are_saved_periodically_and_at_the_end(tmp_path, checkpoint_
     make_trainer(tmp_path, num_episodes=5, checkpoint_interval=checkpoint_interval).train()
 
     saved = sorted(path.name for path in (tmp_path / "checkpoints").iterdir())
-    assert saved == [f"episode_{episode:06d}.pt" for episode in expected]
+    assert saved == [checkpoint_name(episode) for episode in expected]
 
 
 def test_train_writes_config_metrics_and_restorable_checkpoint(tmp_path, caplog):
@@ -315,6 +315,36 @@ def test_train_writes_config_metrics_and_restorable_checkpoint(tmp_path, caplog)
     assert (checkpoint["episode"], checkpoint["total_steps"]) == (4, trainer.total_steps)
     assert checkpoint["config"] == config.to_dict()
     assert parameters_equal(online_parameters(restored), online_parameters(trainer.algorithm))
+
+
+def test_double_dqn_runs_through_the_training_pipeline_from_yaml(tmp_path, caplog):
+    path = tmp_path / "experiment.yaml"
+    config = make_config(tmp_path / "run", agent=replace(AGENT_CONFIG, double_dqn=True))
+    path.write_text(yaml.safe_dump(config.to_dict()))
+    loaded = ExperimentConfig.from_yaml(path, path, path)
+    trainer = Trainer(loaded)
+
+    with caplog.at_level(logging.INFO, logger="training.trainer"):
+        history = trainer.train()
+
+    assert loaded.agent.double_dqn is True
+    assert all(trainer.algorithm[agent].config.double_dqn for agent in trainer.algorithm.agents)
+    assert "Double DQN agents" in caplog.text
+    assert math.isfinite(history[-1].loss)
+    saved = yaml.safe_load((tmp_path / "run" / "config.yaml").read_text())
+    assert saved["dqn"]["double_dqn"] is True
+
+
+def test_dqn_and_double_dqn_share_initial_weights_and_episodes(tmp_path):
+    standard = make_trainer(tmp_path / "dqn")
+    double = make_trainer(tmp_path / "ddqn", agent=replace(AGENT_CONFIG, double_dqn=True))
+
+    # Identical settings apart from the flag: same starting networks and first episode.
+    assert parameters_equal(
+        online_parameters(standard.algorithm), online_parameters(double.algorithm)
+    )
+    first, other = standard.run_episode(), double.run_episode()
+    assert (first.episode_length, first.success) == (other.episode_length, other.success)
 
 
 def test_train_runs_only_once(tmp_path):

@@ -11,7 +11,6 @@ from evaluation.metrics import episodes_frame, summarize_algorithms, summarize_r
 from evaluation.policies import (
     IndependentPolicy,
     MultiAgentPolicy,
-    latest_checkpoint,
     load_idqn,
     make_baseline,
 )
@@ -27,7 +26,6 @@ __all__ = [
     "evaluate",
     "evaluation_seeds",
     "find_runs",
-    "latest_checkpoint",
     "load_benchmark_config",
     "load_idqn",
     "make_baseline",

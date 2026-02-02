@@ -21,3 +21,7 @@ dqn:
   # network towards the online network by tau (1.0 = hard copy).
   target_update_interval: 500
   tau: 1.0
+
+  # Double DQN: the online network selects the next action and the target network
+  # evaluates it. false = standard DQN, which uses the target network for both.
+  double_dqn: false

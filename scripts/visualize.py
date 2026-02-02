@@ -16,9 +16,10 @@ import logging
 from pathlib import Path
 
 from environments.grid_world import GridWorld
-from evaluation.policies import ALGORITHMS, IDQN, LATEST, load_idqn, make_baseline
+from evaluation.policies import ALGORITHMS, IDQN, load_idqn, make_baseline, trained_algorithm
 from evaluation.runner import evaluation_seeds
 from training.config import ENVIRONMENT_SECTION, load_yaml_section
+from training.trainer import LATEST
 from utils.device import select_device
 from visualization import record_episodes, save_gif, show
 
@@ -57,13 +58,14 @@ def main(argv: list[str] | None = None) -> None:
     env = GridWorld(**environment)
     if args.algorithm == IDQN:
         policy = load_idqn(args.run, environment, args.checkpoint, select_device(args.device))
-        name = f"idqn_{args.run.name}"
+        algorithm = trained_algorithm(policy)
+        name = f"{algorithm}_{args.run.name}"
     else:
         policy = make_baseline(args.algorithm, env.possible_agents)
-        name = args.algorithm
+        algorithm = name = args.algorithm
 
     seeds = evaluation_seeds(args.seed, args.episodes)
-    trajectories = record_episodes(env, policy, seeds, args.algorithm)
+    trajectories = record_episodes(env, policy, seeds, algorithm)
     for trajectory in trajectories:
         logging.info(
             "Episode %d: %s after %d steps, reward %.2f",

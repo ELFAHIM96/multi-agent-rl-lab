@@ -41,6 +41,11 @@ def frame_sequence(
     return sequence
 
 
+def _check_fps(fps: int) -> None:
+    if fps < 1:
+        raise ValueError("fps must be positive")
+
+
 def create_figure() -> Figure:
     """Return a headless figure with one axes for drawing frames."""
     figure = Figure(figsize=FIGURE_SIZE, facecolor=SURFACE)
@@ -60,8 +65,7 @@ def animate(
     ``figure`` must have one axes, as made by :func:`create_figure` or :func:`show`.
     Keep a reference to the result for as long as it should play.
     """
-    if fps < 1:
-        raise ValueError("fps must be positive")
+    _check_fps(fps)
     axes = figure.axes[0]
     sequence = frame_sequence(trajectories, hold_frames)
 
@@ -87,11 +91,21 @@ def save_gif(
     hold_frames: int = DEFAULT_HOLD_FRAMES,
     dpi: int = 100,
 ) -> Path:
-    """Write the animation of ``trajectories`` to a GIF file and return its path."""
+    """Write the animation of ``trajectories`` to a GIF file and return its path.
+
+    Frames are drawn and grabbed directly, rendering each frame once; going through
+    :class:`FuncAnimation` would render each frame twice for the same image.
+    """
+    _check_fps(fps)
+    sequence = frame_sequence(trajectories, hold_frames)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    animation = animate(trajectories, create_figure(), fps, hold_frames)
-    animation.save(path, writer=PillowWriter(fps=fps), dpi=dpi)
+    figure = create_figure()
+    writer = PillowWriter(fps=fps)
+    with writer.saving(figure, path, dpi):
+        for number, index in sequence:
+            draw_frame(figure.axes[0], trajectories[number], index)
+            writer.grab_frame()
     return path
 
 

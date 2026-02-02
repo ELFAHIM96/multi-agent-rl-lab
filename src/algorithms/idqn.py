@@ -9,6 +9,7 @@ from gymnasium import spaces
 from pettingzoo import ParallelEnv
 
 from agents.dqn_agent import DQNAgent, DQNConfig
+from utils.seeding import spawn_seeds
 
 
 class IndependentDQN:
@@ -51,7 +52,7 @@ class IndependentDQN:
                 reproducible yet start from different weights and explore differently.
             device: Device holding every learner's networks.
         """
-        agent_seeds = np.random.SeedSequence(seed).spawn(len(env.possible_agents))
+        agent_seeds = spawn_seeds(seed, len(env.possible_agents))
         learners = {}
         for agent, agent_seed in zip(env.possible_agents, agent_seeds, strict=True):
             observation_space = env.observation_space(agent)
@@ -65,7 +66,7 @@ class IndependentDQN:
                 observation_dim=observation_space.shape[0],
                 num_actions=int(action_space.n),
                 config=config,
-                seed=int(agent_seed.generate_state(1)[0]),
+                seed=agent_seed,
                 device=device,
             )
         return cls(learners)
@@ -147,6 +148,6 @@ class IndependentDQN:
         """Reseed every learner's exploration from ``seed``; learned state is kept."""
         if seed is None:
             return
-        agent_seeds = np.random.SeedSequence(seed).spawn(len(self._learners))
+        agent_seeds = spawn_seeds(seed, len(self._learners))
         for learner, agent_seed in zip(self._learners.values(), agent_seeds, strict=True):
-            learner.reset(seed=int(agent_seed.generate_state(1)[0]))
+            learner.reset(seed=agent_seed)

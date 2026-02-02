@@ -3,14 +3,14 @@
 import numpy as np
 
 from agents.base_agent import BaseAgent
-from environments.grid_world import ACTION_DELTAS
+from environments.grid_world import ACTION_DELTAS, decode_observation
 
 
 class GreedyAgent(BaseAgent):
     """Chooses a move that strictly reduces Manhattan distance to its goal."""
 
     def act(self, observation: np.ndarray) -> int:
-        row, column, goal_row, goal_column = map(int, observation)
+        (row, column), (goal_row, goal_column) = decode_observation(observation)
         current_distance = abs(row - goal_row) + abs(column - goal_column)
         best_action = 0
         best_distance = current_distance

@@ -14,16 +14,17 @@ from environments.grid_world import GridWorld
 from evaluation.metrics import episodes_frame, summarize_algorithms, summarize_runs
 from evaluation.plots import plot_comparison, plot_learning_curves
 from evaluation.policies import (
+    ALGORITHM_LABELS,
     ALGORITHMS,
+    IDDQN,
     IDQN,
-    LATEST,
     load_idqn,
     make_baseline,
-    resolve_checkpoint,
+    trained_algorithm,
 )
 from evaluation.runner import EpisodeResult, evaluate, evaluation_seeds
 from training.config import ENVIRONMENT_SECTION, load_yaml_section
-from training.trainer import CONFIG_FILE, METRICS_FILE
+from training.trainer import CONFIG_FILE, LATEST, METRICS_FILE, resolve_checkpoint
 from utils.device import select_device
 
 logger = logging.getLogger(__name__)
@@ -138,6 +139,7 @@ def run_benchmark(
     checkpoints = {run.name: resolve_checkpoint(run, config.checkpoint) for run in run_dirs}
 
     results: list[EpisodeResult] = []
+    run_algorithms: dict[str, str] = {}
     for algorithm in config.algorithms:
         if algorithm != IDQN:
             policy = make_baseline(algorithm, env.possible_agents)
@@ -145,10 +147,23 @@ def run_benchmark(
             continue
         device = select_device(config.device)
         for run in run_dirs:
-            logger.info("Evaluating IDQN run %s from %s", run.name, checkpoints[run.name])
             policy = load_idqn(run, environment, checkpoints[run.name].name, device)
-            results += evaluate(env, policy, seeds, IDQN, run=run.name)
+            run_algorithms[run.name] = trained_algorithm(policy)
+            logger.info(
+                "Evaluating %s run %s from %s",
+                ALGORITHM_LABELS[run_algorithms[run.name]],
+                run.name,
+                checkpoints[run.name],
+            )
+            results += evaluate(env, policy, seeds, run_algorithms[run.name], run=run.name)
 
+    # Report in the configured order, standard IDQN runs before Double IDQN runs.
+    order = [
+        name
+        for algorithm in config.algorithms
+        for name in ((IDQN, IDDQN) if algorithm == IDQN else (algorithm,))
+    ]
+    results.sort(key=lambda result: order.index(result.algorithm))
     episodes = episodes_frame(results)
     runs = summarize_runs(episodes)
     summary = summarize_algorithms(episodes)
@@ -171,6 +186,7 @@ def run_benchmark(
             {run.name: pd.read_csv(run / METRICS_FILE) for run in run_dirs},
             output_dir / LEARNING_CURVES_CHART,
             config.learning_curve_window,
+            algorithms=run_algorithms,
         )
     logger.info("Benchmark summary:\n%s", summary.to_string(index=False))
     return BenchmarkResult(episodes, runs, summary, output_dir)

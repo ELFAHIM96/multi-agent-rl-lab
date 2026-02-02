@@ -15,6 +15,15 @@ ACTION_DELTAS = (
 )
 
 
+Cell = tuple[int, int]
+
+
+def decode_observation(observation: np.ndarray) -> tuple[Cell, Cell]:
+    """Split an agent's observation into its cell and its goal cell, as ``(row, column)``."""
+    row, column, goal_row, goal_column = (int(value) for value in observation)
+    return (row, column), (goal_row, goal_column)
+
+
 class GridWorld(ParallelEnv):
     """Agents move on a shared grid and receive a reward when all reach their goals."""
 

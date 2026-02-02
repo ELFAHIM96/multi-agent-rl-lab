@@ -1,3 +1,5 @@
+import importlib.util
+import logging
 import os
 import subprocess
 import sys
@@ -30,6 +32,7 @@ ROOT = Path(__file__).parents[1]
 ENVIRONMENT = {"grid_size": 3, "num_agents": 2, "max_cycles": 15}
 SEED = evaluation_seeds(seed=0, num_episodes=1)[0]
 HEADLESS_ENV = {**os.environ, "MPLBACKEND": "Agg"}
+SCRIPT = ROOT / "scripts" / "visualize.py"
 
 
 def greedy_trajectory(environment: dict | None = None, seed: int = SEED):
@@ -307,15 +310,13 @@ def test_visualisation_runs_without_pyplot_or_a_display(tmp_path):
 # Script
 
 
-def run_script(*args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        [sys.executable, str(ROOT / "scripts" / "visualize.py"), *args],
-        env=HEADLESS_ENV,
-        capture_output=True,
-        text=True,
-        timeout=120,
-        check=False,
-    )
+@pytest.fixture(scope="module")
+def visualize_script():
+    """``scripts/visualize.py`` loaded as a module, to call it without a new process."""
+    spec = importlib.util.spec_from_file_location("visualize_script", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 @pytest.fixture
@@ -325,12 +326,19 @@ def environment_config(tmp_path) -> Path:
     return path
 
 
-@pytest.mark.parametrize("algorithm", ["random", "greedy"])
-def test_script_animates_baselines(tmp_path, environment_config, algorithm):
-    gif = tmp_path / f"{algorithm}.gif"
+def test_script_runs_as_a_program(tmp_path, environment_config):
+    gif = tmp_path / "greedy.gif"
 
-    completed = run_script(
-        algorithm, "--environment-config", str(environment_config), "--gif", str(gif)
+    completed = subprocess.run(
+        [
+            *(sys.executable, str(SCRIPT), "greedy"),
+            *("--environment-config", str(environment_config), "--gif", str(gif)),
+        ],
+        env=HEADLESS_ENV,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
     )
 
     assert completed.returncode == 0, completed.stderr
@@ -338,18 +346,36 @@ def test_script_animates_baselines(tmp_path, environment_config, algorithm):
     assert Image.open(gif).format == "GIF"
 
 
-def test_script_animates_a_trained_checkpoint(tmp_path, environment_config, trained_run):
+def test_script_animates_the_random_baseline(
+    tmp_path, environment_config, visualize_script, caplog
+):
+    gif = tmp_path / "random.gif"
+
+    with caplog.at_level(logging.INFO):
+        visualize_script.main(
+            ["random", "--environment-config", str(environment_config), "--gif", str(gif)]
+        )
+
+    assert "Episode 1:" in caplog.text
+    assert Image.open(gif).format == "GIF"
+
+
+def test_script_animates_a_trained_checkpoint(
+    tmp_path, environment_config, trained_run, visualize_script, caplog
+):
     gif = tmp_path / "idqn.gif"
 
-    completed = run_script(
-        "idqn",
-        *("--run", str(trained_run), "--checkpoint", "episode_000003.pt"),
-        *("--environment-config", str(environment_config)),
-        *("--episodes", "2", "--gif", str(gif)),
-    )
+    with caplog.at_level(logging.INFO):
+        visualize_script.main(
+            [
+                "idqn",
+                *("--run", str(trained_run), "--checkpoint", "episode_000003.pt"),
+                *("--environment-config", str(environment_config)),
+                *("--episodes", "2", "--gif", str(gif)),
+            ]
+        )
 
-    assert completed.returncode == 0, completed.stderr
-    assert "Episode 2:" in completed.stderr
+    assert "Episode 2:" in caplog.text
     assert gif.exists()
 
 
@@ -357,8 +383,9 @@ def test_script_animates_a_trained_checkpoint(tmp_path, environment_config, trai
     ("args", "message"),
     [(["idqn"], "--run is required"), (["greedy", "--no-gif"], "nothing to do")],
 )
-def test_script_rejects_incomplete_requests(args, message):
-    completed = run_script(*args)
+def test_script_rejects_incomplete_requests(visualize_script, capsys, args, message):
+    with pytest.raises(SystemExit) as exit_info:
+        visualize_script.parse_args(args)
 
-    assert completed.returncode == 2
-    assert message in completed.stderr
+    assert exit_info.value.code == 2
+    assert message in capsys.readouterr().err

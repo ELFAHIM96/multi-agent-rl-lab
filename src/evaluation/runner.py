@@ -1,14 +1,15 @@
 """Evaluation episodes: run a fixed policy on a fixed list of environment seeds."""
 
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 
 import numpy as np
 
 from environments.grid_world import GridWorld
+from environments.rollout import StepCallback, play_episode
 from evaluation.policies import MultiAgentPolicy
-from training.trainer import TRAINING_SEED_BOUND
+from utils.seeding import TRAINING_SEED_BOUND
 
 
 def evaluation_seeds(seed: int, num_episodes: int) -> list[int]:
@@ -54,21 +55,6 @@ class EpisodeResult:
         return asdict(self)
 
 
-@dataclass(frozen=True)
-class Step:
-    """One simultaneous environment step, as passed to a ``run_episode`` callback."""
-
-    observations: Mapping[str, np.ndarray]
-    actions: Mapping[str, int]
-    rewards: Mapping[str, float]
-    next_observations: Mapping[str, np.ndarray]
-    terminations: Mapping[str, bool]
-    truncations: Mapping[str, bool]
-
-
-StepCallback = Callable[[Step], None]
-
-
 def run_episode(
     env: GridWorld,
     policy: MultiAgentPolicy,
@@ -79,30 +65,12 @@ def run_episode(
 
     ``policy`` is reset with the episode's seed, so a stochastic policy such as the
     random baseline makes the same choices whenever the same seed comes back.
-    ``on_step``, if given, receives every :class:`Step`, for example to record a
-    trajectory; it observes the episode without changing it.
+    ``on_step``, if given, receives every :class:`environments.rollout.Step`, for
+    example to record a trajectory; it observes the episode without changing it.
     """
-    observations, _ = env.reset(seed=seed)
     policy.reset(seed=seed)
-    returns = dict.fromkeys(env.possible_agents, 0.0)
-    terminated_agents: set[str] = set()
-    length = 0
-
-    while env.agents:
-        actions = policy.act({agent: observations[agent] for agent in env.agents})
-        next_observations, rewards, terminations, truncations, _ = env.step(actions)
-        if on_step is not None:
-            on_step(
-                Step(observations, actions, rewards, next_observations, terminations, truncations)
-            )
-        observations = next_observations
-        length += 1
-        for agent, reward in rewards.items():
-            returns[agent] += reward
-        terminated_agents.update(agent for agent, done in terminations.items() if done)
-
-    success = terminated_agents == set(env.possible_agents)
-    return sum(returns.values()) / len(returns), length, success
+    outcome = play_episode(env, policy.act, seed, on_step)
+    return outcome.reward, outcome.length, outcome.success
 
 
 def evaluate(

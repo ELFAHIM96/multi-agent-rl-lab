@@ -31,6 +31,7 @@ class DQNConfig:
     epsilon_decay_steps: int = 10_000
     target_update_interval: int = 500
     tau: float = 1.0
+    double_dqn: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "hidden_sizes", tuple(self.hidden_sizes))
@@ -46,6 +47,7 @@ class DQNConfig:
             "epsilon_decay_steps must be non-negative": self.epsilon_decay_steps >= 0,
             "target_update_interval must be positive": self.target_update_interval > 0,
             "tau must be in (0, 1]": 0 < self.tau <= 1,
+            "double_dqn must be true or false": isinstance(self.double_dqn, bool),
         }
         for message, valid in checks.items():
             if not valid:
@@ -200,13 +202,23 @@ class DQNAgent(BaseAgent):
 
     @torch.no_grad()
     def compute_targets(self, batch: ReplayBatch) -> torch.Tensor:
-        """Bellman targets ``r + gamma * (1 - terminated) * max_a' Q_target(s', a')``.
+        """Bellman targets ``r + gamma * (1 - terminated) * V(s')``.
+
+        Standard DQN uses ``V(s') = max_a' Q_target(s', a')``. Double DQN
+        (``config.double_dqn``) lets the online network pick the next action and the
+        target network value it, ``V(s') = Q_target(s', argmax_a' Q_online(s', a'))``,
+        which reduces the overestimation that comes from one network doing both.
 
         Only ``terminated`` stops bootstrapping. A ``truncated`` transition ended
         because of a time limit, not because the task finished, so its next state
         still has value and is bootstrapped like any other.
         """
-        next_values = self.target_network(batch.next_observations).max(dim=1).values
+        next_q_values = self.target_network(batch.next_observations)
+        if self.config.double_dqn:
+            next_actions = self.online_network(batch.next_observations).argmax(dim=1)
+            next_values = next_q_values.gather(1, next_actions.unsqueeze(1)).squeeze(1)
+        else:
+            next_values = next_q_values.max(dim=1).values
         return batch.rewards + self.config.gamma * (1.0 - batch.terminated) * next_values
 
     def state_dict(self) -> dict[str, Any]:

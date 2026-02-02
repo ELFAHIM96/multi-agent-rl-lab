@@ -14,15 +14,12 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.ticker import PercentFormatter
 
+from evaluation.policies import ALGORITHM_LABELS, ALGORITHMS, IDDQN, IDQN
+from utils.style import BASELINE, CATEGORICAL_COLORS, GRIDLINE, INK, SECONDARY_INK, SURFACE
+
 # Colours follow the algorithm, not its position in a chart.
-ALGORITHM_COLORS = {"random": "#257de0", "greedy": "#f47230", "idqn": "#00b894"}
-ALGORITHM_LABELS = {"random": "Random", "greedy": "Greedy", "idqn": "IDQN"}
-FALLBACK_COLOR = "#666666"
-INK = "#191919"
-SECONDARY_INK = "#666666"
-GRIDLINE = "#e7e7e7"
-BASELINE = "#c2c2c2"
-RUN_LINE = "#b3b3b3"
+ALGORITHM_COLORS = dict(zip((*ALGORITHMS, IDDQN), CATEGORICAL_COLORS, strict=False))
+FALLBACK_COLOR = SECONDARY_INK
 BAR_WIDTH = 0.6
 # Run dots sit just right of their bar, clear of the mean label above the bar.
 RUN_DOT_OFFSET = BAR_WIDTH / 2 + 0.08
@@ -44,7 +41,7 @@ LEARNING_CURVE_PANELS = (
 
 def _style(axes: Axes) -> None:
     """Recessive chrome: hairline horizontal grid and baseline, no box."""
-    axes.set_facecolor("white")
+    axes.set_facecolor(SURFACE)
     for side in ("top", "right", "left"):
         axes.spines[side].set_visible(False)
     axes.spines["bottom"].set_color(BASELINE)
@@ -102,7 +99,9 @@ def plot_comparison(summary: pd.DataFrame, runs: pd.DataFrame, path: str | Path)
             )
 
         axes.set_title(title, loc="left", color=INK, fontsize=10)
-        axes.set_xticks(positions, [ALGORITHM_LABELS.get(name, name) for name in names])
+        # Multi-word labels wrap, so neighbouring labels never run into each other.
+        labels = [ALGORITHM_LABELS.get(name, name).replace(" ", "\n") for name in names]
+        axes.set_xticks(positions, labels)
         axes.set_ylim(0, max(float(np.nanmax(tops)), 1e-9) * 1.18)
         if column == "success_rate":
             axes.yaxis.set_major_formatter(PercentFormatter(xmax=1, decimals=0))
@@ -115,66 +114,78 @@ def plot_comparison(summary: pd.DataFrame, runs: pd.DataFrame, path: str | Path)
 
 
 def plot_learning_curves(
-    training_metrics: Mapping[str, pd.DataFrame], path: str | Path, window: int = 20
+    training_metrics: Mapping[str, pd.DataFrame],
+    path: str | Path,
+    window: int = 20,
+    algorithms: Mapping[str, str] | None = None,
 ) -> Path:
-    """Save IDQN learning curves: each run in gray, their mean in IDQN's colour.
+    """Save training learning curves: per algorithm, the mean of its runs and each run.
 
     Args:
         training_metrics: Each run's ``metrics.csv`` from training, keyed by run name.
         path: Image file to write; its extension picks the format.
         window: Episodes in the rolling mean that smooths each curve.
+        algorithms: Algorithm of each run, such as ``"idqn"`` or ``"iddqn"``; runs of
+            the same algorithm are averaged together. Defaults to ``"idqn"`` for all.
     """
     if not training_metrics:
         raise ValueError("training_metrics must contain at least one run")
     if window < 1:
         raise ValueError("window must be positive")
+    groups: dict[str, list[str]] = {}
+    for run in training_metrics:
+        groups.setdefault((algorithms or {}).get(run, IDQN), []).append(run)
+    # Known algorithms in their fixed order, so curves and legend never reorder.
+    known = list(ALGORITHM_COLORS)
+    groups = dict(
+        sorted(
+            groups.items(),
+            key=lambda item: known.index(item[0]) if item[0] in known else len(known),
+        )
+    )
 
     figure = Figure(figsize=(7.5, 7.5), layout="constrained")
     panels = figure.subplots(len(LEARNING_CURVE_PANELS), 1, sharex=True)
     for axes, (column, title) in zip(panels, LEARNING_CURVE_PANELS, strict=True):
         _style(axes)
-        curves = pd.DataFrame(
-            {
-                run: metrics.set_index("episode")[column].rolling(window, min_periods=1).mean()
-                for run, metrics in training_metrics.items()
-            }
-        )
-        if len(curves.columns) > 1:
-            for run in curves:
-                axes.plot(curves.index, curves[run], color=RUN_LINE, linewidth=1)
-        axes.plot(curves.index, curves.mean(axis=1), color=ALGORITHM_COLORS["idqn"], linewidth=2)
+        for algorithm, runs in groups.items():
+            color = ALGORITHM_COLORS.get(algorithm, FALLBACK_COLOR)
+            curves = pd.DataFrame(
+                {
+                    run: training_metrics[run]
+                    .set_index("episode")[column]
+                    .rolling(window, min_periods=1)
+                    .mean()
+                    for run in runs
+                }
+            )
+            if len(runs) > 1:
+                for run in curves:
+                    axes.plot(curves.index, curves[run], color=color, linewidth=1, alpha=0.3)
+            label = ALGORITHM_LABELS.get(algorithm, algorithm)
+            runs_text = f"mean of {len(runs)} runs" if len(runs) > 1 else "1 run"
+            axes.plot(
+                curves.index,
+                curves.mean(axis=1),
+                color=color,
+                linewidth=2,
+                label=f"{label}, {runs_text}",
+            )
         axes.set_title(title, loc="left", color=INK, fontsize=10)
         if column == "success":
             axes.yaxis.set_major_formatter(PercentFormatter(xmax=1, decimals=0))
 
-    run_count = len(training_metrics)
-    panels[0].legend(
-        handles=[
-            panels[0].lines[-1],
-            *([panels[0].lines[0]] if run_count > 1 else []),
-        ],
-        labels=[
-            f"Mean of {run_count} runs" if run_count > 1 else "Run",
-            *(["Individual runs"] if run_count > 1 else []),
-        ],
-        loc="lower right",
-        frameon=False,
-        fontsize=9,
-        labelcolor=SECONDARY_INK,
-    )
+    panels[0].legend(loc="lower right", frameon=False, fontsize=9, labelcolor=SECONDARY_INK)
     panels[-1].set_xlabel("Training episode", color=SECONDARY_INK, fontsize=9)
-    figure.suptitle(
-        f"IDQN training, {window}-episode rolling mean",
-        color=SECONDARY_INK,
-        fontsize=9,
-        x=0.01,
-        ha="left",
-    )
+    note = f"Training, {window}-episode rolling mean"
+    if any(len(runs) > 1 for runs in groups.values()):
+        note += "; thin lines are individual runs"
+    figure.suptitle(note, color=SECONDARY_INK, fontsize=9, x=0.01, ha="left")
     return _save(figure, path)
 
 
 def _save(figure: Figure, path: str | Path) -> Path:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    figure.savefig(path, dpi=150, facecolor="white")
+    figure.savefig(path, dpi=150, facecolor=SURFACE)
     return path

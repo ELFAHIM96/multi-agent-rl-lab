@@ -16,7 +16,7 @@ class EpisodeMetrics:
         episode: Episode number, starting at 1.
         total_steps: Environment steps taken since training started.
         episode_length: Environment steps taken in this episode.
-        episode_reward: Return averaged over agents, as in ``baseline_evaluation``.
+        episode_reward: Return averaged over agents.
         agent_rewards: Return of each agent.
         loss: Mean loss over every learning update in the episode; NaN if none ran.
         epsilon: Mean exploration rate of the agents at the end of the episode.
