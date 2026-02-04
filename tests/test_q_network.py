@@ -6,22 +6,29 @@ import torch
 from torch import nn
 
 from environments.grid_world import GridWorld
-from models.q_network import QNetwork
+from models import DuelingQNetwork, QNetwork
 from utils.replay_buffer import ReplayBuffer
 
 OBSERVATION_DIM = 4
 NUM_ACTIONS = 5
+# Both architectures share one interface; dueling-specific tests are in test_dueling_network.py.
+NetworkType = type[QNetwork] | type[DuelingQNetwork]
+
+
+@pytest.fixture(params=[QNetwork, DuelingQNetwork])
+def network_type(request: pytest.FixtureRequest) -> NetworkType:
+    return request.param
 
 
 @pytest.fixture
-def network() -> QNetwork:
+def network(network_type: NetworkType) -> QNetwork | DuelingQNetwork:
     torch.manual_seed(0)
-    return QNetwork(OBSERVATION_DIM, NUM_ACTIONS, hidden_sizes=(32, 32))
+    return network_type(OBSERVATION_DIM, NUM_ACTIONS, hidden_sizes=(32, 32))
 
 
 @pytest.mark.parametrize("hidden_sizes", [(), (16,), (64, 64), (8, 16, 32)])
-def test_output_dimensions(hidden_sizes):
-    network = QNetwork(OBSERVATION_DIM, NUM_ACTIONS, hidden_sizes=hidden_sizes)
+def test_output_dimensions(network_type, hidden_sizes):
+    network = network_type(OBSERVATION_DIM, NUM_ACTIONS, hidden_sizes=hidden_sizes)
 
     single = network(torch.zeros(OBSERVATION_DIM))
     batch = network(torch.zeros(7, OBSERVATION_DIM))
@@ -105,7 +112,7 @@ def test_optimizer_step_updates_parameters_and_reduces_loss(network):
 
 
 def test_target_network_copy_produces_identical_q_values(network):
-    target = QNetwork(OBSERVATION_DIM, NUM_ACTIONS, hidden_sizes=(32, 32))
+    target = type(network)(OBSERVATION_DIM, NUM_ACTIONS, hidden_sizes=(32, 32))
     target.load_state_dict(network.state_dict())
     observations = torch.randn(4, OBSERVATION_DIM)
 
@@ -149,9 +156,11 @@ def test_forward_and_backward_on_device(network, device):
         (OBSERVATION_DIM, NUM_ACTIONS, (8, 0), "hidden_sizes"),
     ],
 )
-def test_rejects_invalid_configuration(observation_dim, num_actions, hidden_sizes, match):
+def test_rejects_invalid_configuration(
+    network_type, observation_dim, num_actions, hidden_sizes, match
+):
     with pytest.raises(ValueError, match=match):
-        QNetwork(observation_dim, num_actions, hidden_sizes=hidden_sizes)
+        network_type(observation_dim, num_actions, hidden_sizes=hidden_sizes)
 
 
 @pytest.mark.parametrize(

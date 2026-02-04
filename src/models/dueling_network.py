@@ -42,12 +42,7 @@ class DuelingQNetwork(QNetworkBase):
                 of the shared features before its output layer; empty for a single
                 linear layer per stream.
         """
-        super().__init__(
-            observation_dim,
-            num_actions,
-            hidden_sizes=hidden_sizes,
-            stream_hidden_sizes=stream_hidden_sizes,
-        )
+        super().__init__(observation_dim, num_actions)
         self.hidden_sizes = tuple(hidden_sizes)
         self.stream_hidden_sizes = tuple(stream_hidden_sizes)
 
@@ -57,7 +52,7 @@ class DuelingQNetwork(QNetworkBase):
         self.advantage_stream = self._stream(feature_size, num_actions)
 
     def _stream(self, feature_size: int, output_size: int) -> nn.Sequential:
-        layers, size = hidden_layers(feature_size, self.stream_hidden_sizes)
+        layers, size = hidden_layers(feature_size, self.stream_hidden_sizes, "stream_hidden_sizes")
         return nn.Sequential(*layers, nn.Linear(size, output_size))
 
     def forward(self, observations: torch.Tensor) -> torch.Tensor:

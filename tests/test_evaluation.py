@@ -14,9 +14,8 @@ from agents.dqn_agent import DQNConfig
 from environments.grid_world import GridWorld
 from evaluation.benchmark import BenchmarkConfig, find_runs, run_benchmark
 from evaluation.metrics import episodes_frame, summarize_algorithms, summarize_runs
-from evaluation.plots import ALGORITHM_COLORS, plot_comparison, plot_learning_curves
+from evaluation.plots import plot_comparison, plot_learning_curves
 from evaluation.policies import (
-    ALGORITHM_LABELS,
     IndependentPolicy,
     load_idqn,
     make_baseline,
@@ -341,8 +340,6 @@ def test_trained_runs_are_named_after_their_dqn_variant(trained_runs, variant_ru
     for variant, run_dir in variant_runs.items():
         policy = load_idqn(run_dir, ENVIRONMENT)
         assert trained_algorithm(policy) == variant
-        assert variant in ALGORITHM_LABELS
-        assert variant in ALGORITHM_COLORS
 
 
 def test_dueling_runs_restore_their_dueling_networks(variant_runs):
@@ -527,9 +524,8 @@ def test_benchmark_evaluates_every_algorithm_and_run_on_the_same_episodes(tmp_pa
 
 
 def test_benchmark_compares_every_dqn_variant(tmp_path, trained_runs, variant_runs):
-    variant_pattern = str(next(iter(variant_runs.values())).parent / "*_seed_0")
     config = BenchmarkConfig(
-        num_episodes=3, seed=3, runs=(variant_pattern, run_pattern(trained_runs))
+        num_episodes=3, seed=3, runs=(*map(str, variant_runs.values()), run_pattern(trained_runs))
     )
 
     result = run_benchmark(ENVIRONMENT, config, output_dir=tmp_path)

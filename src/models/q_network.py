@@ -6,8 +6,16 @@ import torch
 from torch import nn
 
 
-def hidden_layers(input_size: int, hidden_sizes: Sequence[int]) -> tuple[list[nn.Module], int]:
-    """Return ``Linear -> ReLU`` layers of the given widths and their output size."""
+def hidden_layers(
+    input_size: int, hidden_sizes: Sequence[int], name: str = "hidden_sizes"
+) -> tuple[list[nn.Module], int]:
+    """Return ``Linear -> ReLU`` layers of the given widths and their output size.
+
+    Raises:
+        ValueError: If a width is not positive; the message names the ``name`` setting.
+    """
+    if any(size < 1 for size in hidden_sizes):
+        raise ValueError(f"{name} must all be positive")
     layers: list[nn.Module] = []
     for hidden_size in hidden_sizes:
         layers += [nn.Linear(input_size, hidden_size), nn.ReLU()]
@@ -22,18 +30,13 @@ class QNetworkBase(nn.Module):
     :meth:`prepare`, which validates the input and converts it to the network's dtype.
     """
 
-    def __init__(
-        self, observation_dim: int, num_actions: int, **hidden_size_groups: Sequence[int]
-    ) -> None:
-        """Validate the dimensions; ``hidden_size_groups`` are named lists of widths."""
+    def __init__(self, observation_dim: int, num_actions: int) -> None:
+        """Validate and store the input and output dimensions."""
         super().__init__()
         if observation_dim < 1:
             raise ValueError("observation_dim must be positive")
         if num_actions < 1:
             raise ValueError("num_actions must be positive")
-        for name, sizes in hidden_size_groups.items():
-            if any(size < 1 for size in sizes):
-                raise ValueError(f"{name} must all be positive")
         self.observation_dim = observation_dim
         self.num_actions = num_actions
 
@@ -78,7 +81,7 @@ class QNetwork(QNetworkBase):
             num_actions: Number of discrete actions, and so of output Q-values.
             hidden_sizes: Width of each hidden layer, from input to output.
         """
-        super().__init__(observation_dim, num_actions, hidden_sizes=hidden_sizes)
+        super().__init__(observation_dim, num_actions)
         self.hidden_sizes = tuple(hidden_sizes)
         layers, output_size = hidden_layers(observation_dim, self.hidden_sizes)
         self.layers = nn.Sequential(*layers, nn.Linear(output_size, num_actions))

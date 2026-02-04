@@ -9,7 +9,7 @@ from gymnasium import spaces
 from agents.dqn_agent import DQNAgent, DQNConfig
 from algorithms.idqn import IndependentDQN
 from environments.grid_world import GridWorld
-from models import DuelingQNetwork
+from models import DuelingQNetwork, QNetwork
 
 CONFIG = DQNConfig(
     hidden_sizes=(16,),
@@ -23,8 +23,13 @@ OBSERVATION_DIM = 4
 NUM_ACTIONS = 5
 
 
-def make_idqn(num_agents: int = 2, seed: int | None = 0, **kwargs) -> IndependentDQN:
-    return IndependentDQN.from_env(GridWorld(num_agents=num_agents), CONFIG, seed=seed, **kwargs)
+DUELING_DOUBLE_CONFIG = replace(CONFIG, dueling=True, double_dqn=True, stream_hidden_sizes=(8,))
+
+
+def make_idqn(
+    num_agents: int = 2, seed: int | None = 0, config: DQNConfig = CONFIG, **kwargs
+) -> IndependentDQN:
+    return IndependentDQN.from_env(GridWorld(num_agents=num_agents), config, seed=seed, **kwargs)
 
 
 def observation(value: int) -> np.ndarray:
@@ -110,10 +115,14 @@ def test_rejects_unsupported_spaces(observation_space, action_space, message):
 # Parameter independence
 
 
-def test_learners_own_separate_networks_optimizers_and_buffers():
-    idqn = make_idqn(num_agents=2)
+@pytest.mark.parametrize(
+    ("config", "network_type"), [(CONFIG, QNetwork), (DUELING_DOUBLE_CONFIG, DuelingQNetwork)]
+)
+def test_learners_own_separate_networks_optimizers_and_buffers(config, network_type):
+    idqn = make_idqn(num_agents=2, config=config)
     first, second = idqn["agent_0"], idqn["agent_1"]
 
+    assert all(isinstance(idqn[agent].online_network, network_type) for agent in idqn.agents)
     for attribute in ("online_network", "target_network", "optimizer", "replay_buffer"):
         assert getattr(first, attribute) is not getattr(second, attribute), attribute
     optimizer_parameters = {
@@ -122,8 +131,9 @@ def test_learners_own_separate_networks_optimizers_and_buffers():
     assert optimizer_parameters == {id(p) for p in first.online_network.parameters()}
 
 
-def test_learners_start_from_different_weights():
-    idqn = make_idqn(num_agents=2)
+@pytest.mark.parametrize("config", [CONFIG, DUELING_DOUBLE_CONFIG])
+def test_learners_start_from_different_weights(config):
+    idqn = make_idqn(num_agents=2, config=config)
 
     assert not all_equal(
         parameters(idqn["agent_0"].online_network), parameters(idqn["agent_1"].online_network)
@@ -321,24 +331,13 @@ def test_acts_and_learns_on_device(device):
 # Integration with GridWorld
 
 
-def test_dueling_double_learners_get_their_own_dueling_networks():
-    config = replace(CONFIG, dueling=True, double_dqn=True, stream_hidden_sizes=(8,))
-    idqn = IndependentDQN.from_env(GridWorld(num_agents=2), config, seed=0)
-    first, second = (idqn[agent].online_network for agent in idqn.agents)
-
-    assert isinstance(first, DuelingQNetwork)
-    assert isinstance(second, DuelingQNetwork)
-    assert first is not second
-    assert not all_equal(parameters(first), parameters(second))
-
-
 @pytest.mark.parametrize(
-    "overrides", [{}, {"double_dqn": True}, {"dueling": True, "double_dqn": True}]
+    "config", [CONFIG, replace(CONFIG, double_dqn=True), DUELING_DOUBLE_CONFIG]
 )
 @pytest.mark.parametrize("num_agents", [2, 3])
-def test_learns_from_grid_world_episodes(num_agents, overrides):
+def test_learns_from_grid_world_episodes(num_agents, config):
     env = GridWorld(grid_size=3, num_agents=num_agents, max_cycles=15)
-    idqn = IndependentDQN.from_env(env, replace(CONFIG, **overrides), seed=0)
+    idqn = IndependentDQN.from_env(env, config, seed=0)
     total_steps = 0
 
     for episode in range(3):

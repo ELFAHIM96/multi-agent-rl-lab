@@ -14,13 +14,11 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.ticker import PercentFormatter
 
-from evaluation.policies import ALGORITHM_LABELS, ALGORITHMS, IDQN, TRAINED_ALGORITHMS
+from evaluation.policies import ALGORITHM_LABELS, IDQN
 from utils.style import BASELINE, CATEGORICAL_COLORS, GRIDLINE, INK, SECONDARY_INK, SURFACE
 
 # Colours follow the algorithm, not its position in a chart.
-ALGORITHM_COLORS = dict(
-    zip(dict.fromkeys((*ALGORITHMS, *TRAINED_ALGORITHMS)), CATEGORICAL_COLORS, strict=False)
-)
+ALGORITHM_COLORS = dict(zip(ALGORITHM_LABELS, CATEGORICAL_COLORS, strict=False))
 FALLBACK_COLOR = SECONDARY_INK
 BAR_WIDTH = 0.6
 # Run dots sit just right of their bar, clear of the mean label above the bar.

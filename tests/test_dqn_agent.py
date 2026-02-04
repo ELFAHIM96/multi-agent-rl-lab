@@ -162,16 +162,6 @@ def test_dueling_architecture_is_enabled_from_yaml(tmp_path):
     for network in (agent.online_network, agent.target_network):
         assert isinstance(network, DuelingQNetwork)
         assert (network.hidden_sizes, network.stream_hidden_sizes) == ((32,), (16,))
-    assert parameters_equal(agent.online_network, agent.target_network)
-
-
-def test_dueling_agents_with_the_same_seed_match():
-    first, second = make_agent(seed=4, dueling=True), make_agent(seed=4, dueling=True)
-
-    assert parameters_equal(first.online_network, second.online_network)
-    assert not parameters_equal(
-        first.online_network, make_agent(seed=5, dueling=True).online_network
-    )
 
 
 # Action selection
@@ -228,15 +218,18 @@ def test_evaluation_mode_is_greedy_and_training_mode_explores():
     assert len({agent.act(observation) for _ in range(50)}) > 1
 
 
-def test_same_seed_gives_same_weights_and_actions():
-    first, second = make_agent(seed=3, epsilon_end=0.5), make_agent(seed=3, epsilon_end=0.5)
+@pytest.mark.parametrize("dueling", [False, True])
+def test_same_seed_gives_same_weights_and_actions(dueling):
+    first, second, other = (
+        make_agent(seed=seed, epsilon_end=0.5, dueling=dueling) for seed in (3, 3, 4)
+    )
     observation = np.ones(OBSERVATION_DIM, dtype=np.int32)
 
     assert parameters_equal(first.online_network, second.online_network)
     assert [first.act(observation) for _ in range(30)] == [
         second.act(observation) for _ in range(30)
     ]
-    assert not parameters_equal(first.online_network, make_agent(seed=4).online_network)
+    assert not parameters_equal(first.online_network, other.online_network)
 
 
 def test_reset_with_seed_makes_exploration_repeatable():
@@ -439,8 +432,9 @@ def test_agent_learns_rewarding_action_in_one_step_task(overrides):
 # Target network synchronisation
 
 
-def test_target_network_starts_as_copy_of_online_network():
-    agent = make_agent()
+@pytest.mark.parametrize("dueling", [False, True])
+def test_target_network_starts_as_copy_of_online_network(dueling):
+    agent = make_agent(dueling=dueling)
 
     assert parameters_equal(agent.online_network, agent.target_network)
     assert agent.online_network is not agent.target_network
