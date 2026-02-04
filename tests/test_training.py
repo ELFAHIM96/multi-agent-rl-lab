@@ -317,9 +317,19 @@ def test_train_writes_config_metrics_and_restorable_checkpoint(tmp_path, caplog)
     assert parameters_equal(online_parameters(restored), online_parameters(trainer.algorithm))
 
 
-def test_double_dqn_runs_through_the_training_pipeline_from_yaml(tmp_path, caplog):
+@pytest.mark.parametrize(
+    ("overrides", "variant"),
+    [
+        ({"double_dqn": True}, "Double DQN"),
+        ({"dueling": True, "double_dqn": True, "stream_hidden_sizes": (8,)}, "Dueling Double DQN"),
+    ],
+)
+def test_dqn_variants_run_through_the_training_pipeline_from_yaml(
+    tmp_path, caplog, overrides, variant
+):
     path = tmp_path / "experiment.yaml"
-    config = make_config(tmp_path / "run", agent=replace(AGENT_CONFIG, double_dqn=True))
+    agent = replace(AGENT_CONFIG, **overrides)
+    config = make_config(tmp_path / "run", agent=agent)
     path.write_text(yaml.safe_dump(config.to_dict()))
     loaded = ExperimentConfig.from_yaml(path, path, path)
     trainer = Trainer(loaded)
@@ -327,12 +337,12 @@ def test_double_dqn_runs_through_the_training_pipeline_from_yaml(tmp_path, caplo
     with caplog.at_level(logging.INFO, logger="training.trainer"):
         history = trainer.train()
 
-    assert loaded.agent.double_dqn is True
-    assert all(trainer.algorithm[agent].config.double_dqn for agent in trainer.algorithm.agents)
-    assert "Double DQN agents" in caplog.text
+    assert loaded.agent == agent
+    assert all(trainer.algorithm[name].config == agent for name in trainer.algorithm.agents)
+    assert f" {variant} agents" in caplog.text
     assert math.isfinite(history[-1].loss)
     saved = yaml.safe_load((tmp_path / "run" / "config.yaml").read_text())
-    assert saved["dqn"]["double_dqn"] is True
+    assert DQNConfig(**saved["dqn"]) == agent
 
 
 def test_dqn_and_double_dqn_share_initial_weights_and_episodes(tmp_path):

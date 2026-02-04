@@ -1,4 +1,5 @@
 import math
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -8,6 +9,7 @@ from gymnasium import spaces
 from agents.dqn_agent import DQNAgent, DQNConfig
 from algorithms.idqn import IndependentDQN
 from environments.grid_world import GridWorld
+from models import DuelingQNetwork
 
 CONFIG = DQNConfig(
     hidden_sizes=(16,),
@@ -319,10 +321,24 @@ def test_acts_and_learns_on_device(device):
 # Integration with GridWorld
 
 
+def test_dueling_double_learners_get_their_own_dueling_networks():
+    config = replace(CONFIG, dueling=True, double_dqn=True, stream_hidden_sizes=(8,))
+    idqn = IndependentDQN.from_env(GridWorld(num_agents=2), config, seed=0)
+    first, second = (idqn[agent].online_network for agent in idqn.agents)
+
+    assert isinstance(first, DuelingQNetwork)
+    assert isinstance(second, DuelingQNetwork)
+    assert first is not second
+    assert not all_equal(parameters(first), parameters(second))
+
+
+@pytest.mark.parametrize(
+    "overrides", [{}, {"double_dqn": True}, {"dueling": True, "double_dqn": True}]
+)
 @pytest.mark.parametrize("num_agents", [2, 3])
-def test_learns_from_grid_world_episodes(num_agents):
+def test_learns_from_grid_world_episodes(num_agents, overrides):
     env = GridWorld(grid_size=3, num_agents=num_agents, max_cycles=15)
-    idqn = IndependentDQN.from_env(env, CONFIG, seed=0)
+    idqn = IndependentDQN.from_env(env, replace(CONFIG, **overrides), seed=0)
     total_steps = 0
 
     for episode in range(3):

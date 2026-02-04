@@ -14,14 +14,16 @@ from agents.dqn_agent import DQNConfig
 from environments.grid_world import GridWorld
 from evaluation.benchmark import BenchmarkConfig, find_runs, run_benchmark
 from evaluation.metrics import episodes_frame, summarize_algorithms, summarize_runs
-from evaluation.plots import plot_comparison, plot_learning_curves
+from evaluation.plots import ALGORITHM_COLORS, plot_comparison, plot_learning_curves
 from evaluation.policies import (
+    ALGORITHM_LABELS,
     IndependentPolicy,
     load_idqn,
     make_baseline,
     trained_algorithm,
 )
 from evaluation.runner import EpisodeResult, evaluate, evaluation_seeds, run_episode
+from models import DuelingQNetwork
 from training.config import ExperimentConfig, TrainingConfig
 from training.trainer import Trainer, latest_checkpoint, resolve_checkpoint
 from utils.seeding import TRAINING_SEED_BOUND
@@ -58,16 +60,28 @@ def trained_runs(tmp_path_factory) -> dict[str, Trainer]:
     return trainers
 
 
+# The other DQN variants, keyed by the variant name each run should be reported under.
+VARIANT_CONFIGS = {
+    "iddqn": {"double_dqn": True},
+    "dueling_idqn": {"dueling": True, "stream_hidden_sizes": (8,)},
+    "dueling_iddqn": {"dueling": True, "double_dqn": True},
+}
+
+
 @pytest.fixture(scope="module")
-def double_run(tmp_path_factory) -> Path:
-    """A short training run with Double DQN, outside the ``trained_runs`` directory."""
-    output_dir = tmp_path_factory.mktemp("double") / "double_seed_0"
-    training = TrainingConfig(
-        num_episodes=5, seed=0, device="cpu", checkpoint_interval=2, output_dir=str(output_dir)
-    )
-    agent = replace(AGENT_CONFIG, double_dqn=True)
-    Trainer(ExperimentConfig(ENVIRONMENT, agent, training)).train()
-    return output_dir
+def variant_runs(tmp_path_factory) -> dict[str, Path]:
+    """A short training run of each other DQN variant, outside ``trained_runs``."""
+    root = tmp_path_factory.mktemp("variants")
+    runs = {}
+    for variant, overrides in VARIANT_CONFIGS.items():
+        output_dir = root / f"{variant}_seed_0"
+        training = TrainingConfig(
+            num_episodes=5, seed=0, device="cpu", checkpoint_interval=2, output_dir=str(output_dir)
+        )
+        agent = replace(AGENT_CONFIG, **overrides)
+        Trainer(ExperimentConfig(ENVIRONMENT, agent, training)).train()
+        runs[variant] = output_dir
+    return runs
 
 
 def run_pattern(trained_runs: dict[str, Trainer]) -> str:
@@ -320,12 +334,28 @@ def test_load_idqn_can_pick_an_earlier_checkpoint(trained_runs):
     assert earlier["agent_0"].num_updates < latest["agent_0"].num_updates
 
 
-def test_trained_runs_are_named_after_their_dqn_variant(trained_runs, double_run):
+def test_trained_runs_are_named_after_their_dqn_variant(trained_runs, variant_runs):
     standard = load_idqn(trained_runs["seed_0"].output_dir, ENVIRONMENT)
-    double = load_idqn(double_run, ENVIRONMENT)
 
-    assert (trained_algorithm(standard), trained_algorithm(double)) == ("idqn", "iddqn")
-    assert all(double[agent].config.double_dqn for agent in double.agents)
+    assert trained_algorithm(standard) == "idqn"
+    for variant, run_dir in variant_runs.items():
+        policy = load_idqn(run_dir, ENVIRONMENT)
+        assert trained_algorithm(policy) == variant
+        assert variant in ALGORITHM_LABELS
+        assert variant in ALGORITHM_COLORS
+
+
+def test_dueling_runs_restore_their_dueling_networks(variant_runs):
+    run_dir = variant_runs["dueling_idqn"]
+    saved = yaml.safe_load((run_dir / "config.yaml").read_text())["dqn"]
+
+    policy = load_idqn(run_dir, ENVIRONMENT)
+
+    assert (saved["dueling"], saved["stream_hidden_sizes"]) == (True, [8])
+    for agent in policy.agents:
+        network = policy[agent].online_network
+        assert isinstance(network, DuelingQNetwork)
+        assert network.stream_hidden_sizes == (8,)
 
 
 def test_load_idqn_rejects_a_different_environment(trained_runs):
@@ -496,28 +526,35 @@ def test_benchmark_evaluates_every_algorithm_and_run_on_the_same_episodes(tmp_pa
     assert Path(saved["checkpoints"]["seed_1"]).name == "episode_000005.pt"
 
 
-def test_benchmark_compares_idqn_and_double_idqn_runs(tmp_path, trained_runs, double_run):
+def test_benchmark_compares_every_dqn_variant(tmp_path, trained_runs, variant_runs):
+    variant_pattern = str(next(iter(variant_runs.values())).parent / "*_seed_0")
     config = BenchmarkConfig(
-        num_episodes=3, seed=3, runs=(str(double_run), run_pattern(trained_runs))
+        num_episodes=3, seed=3, runs=(variant_pattern, run_pattern(trained_runs))
     )
 
     result = run_benchmark(ENVIRONMENT, config, output_dir=tmp_path)
 
     summary = result.summary.set_index("algorithm")
-    assert list(summary.index) == ["random", "greedy", "idqn", "iddqn"]
-    assert (summary.loc["idqn", "runs"], summary.loc["iddqn", "runs"]) == (2, 1)
+    assert list(summary.index) == ["random", "greedy", "idqn", *VARIANT_CONFIGS]
+    assert summary.loc["idqn", "runs"] == 2
+    assert (summary.loc[list(VARIANT_CONFIGS), "runs"] == 1).all()
     runs = result.runs.set_index("run")["algorithm"]
-    assert runs["double_seed_0"] == "iddqn"
     assert runs["seed_0"] == runs["seed_1"] == "idqn"
+    for variant in VARIANT_CONFIGS:
+        assert runs[f"{variant}_seed_0"] == variant
     seeds = result.episodes.groupby("run")["seed"].apply(list)
-    assert seeds["double_seed_0"] == seeds["seed_0"] == evaluation_seeds(seed=3, num_episodes=3)
-    assert (tmp_path / "learning_curves.png").read_bytes().startswith(PNG_SIGNATURE)
+    expected_seeds = evaluation_seeds(seed=3, num_episodes=3)
+    assert seeds["dueling_iddqn_seed_0"] == seeds["seed_0"] == expected_seeds
+    for chart in ("comparison.png", "learning_curves.png"):
+        assert (tmp_path / chart).read_bytes().startswith(PNG_SIGNATURE)
 
 
-def test_learning_curves_group_runs_by_algorithm(tmp_path, trained_runs, double_run):
+def test_learning_curves_group_runs_by_algorithm(tmp_path, trained_runs, variant_runs):
     metrics = {name: pd.read_csv(t.output_dir / "metrics.csv") for name, t in trained_runs.items()}
-    metrics["double_seed_0"] = pd.read_csv(double_run / "metrics.csv")
-    algorithms = {"seed_0": "idqn", "seed_1": "idqn", "double_seed_0": "iddqn"}
+    algorithms = dict.fromkeys(metrics, "idqn")
+    for variant, run_dir in variant_runs.items():
+        metrics[run_dir.name] = pd.read_csv(run_dir / "metrics.csv")
+        algorithms[run_dir.name] = variant
 
     path = plot_learning_curves(metrics, tmp_path / "curves.png", window=2, algorithms=algorithms)
 

@@ -16,8 +16,8 @@ from evaluation.plots import plot_comparison, plot_learning_curves
 from evaluation.policies import (
     ALGORITHM_LABELS,
     ALGORITHMS,
-    IDDQN,
     IDQN,
+    TRAINED_ALGORITHMS,
     load_idqn,
     make_baseline,
     trained_algorithm,
@@ -157,11 +157,11 @@ def run_benchmark(
             )
             results += evaluate(env, policy, seeds, run_algorithms[run.name], run=run.name)
 
-    # Report in the configured order, standard IDQN runs before Double IDQN runs.
+    # Report in the configured order, with IDQN runs grouped by the variant they trained as.
     order = [
         name
         for algorithm in config.algorithms
-        for name in ((IDQN, IDDQN) if algorithm == IDQN else (algorithm,))
+        for name in (TRAINED_ALGORITHMS if algorithm == IDQN else (algorithm,))
     ]
     results.sort(key=lambda result: order.index(result.algorithm))
     episodes = episodes_frame(results)

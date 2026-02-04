@@ -4,9 +4,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+import yaml
 
 from agents.dqn_agent import DQNAgent, DQNConfig
 from environments.grid_world import GridWorld
+from models import DuelingQNetwork, QNetwork
 from utils.replay_buffer import ReplayBatch
 
 CONFIG_PATH = Path(__file__).parents[1] / "configs" / "dqn.yaml"
@@ -48,11 +50,17 @@ def make_batch(
 
 
 def set_constant_q_values(network: torch.nn.Module, q_values: list[float]) -> None:
-    """Make a network with no hidden layers output ``q_values`` for every input."""
-    output_layer = network.layers[-1]
+    """Make a standard or dueling network output ``q_values`` for every input."""
+    q = torch.tensor(q_values)
+    if isinstance(network, DuelingQNetwork):
+        # Q = V + A - mean(A), so V = mean(q) and A = q give Q = q.
+        heads = [(network.value_stream[-1], q.mean()), (network.advantage_stream[-1], q)]
+    else:
+        heads = [(network.layers[-1], q)]
     with torch.no_grad():
-        output_layer.weight.zero_()
-        output_layer.bias.copy_(torch.tensor(q_values))
+        for layer, bias in heads:
+            layer.weight.zero_()
+            layer.bias.copy_(bias)
 
 
 def parameters_equal(first: torch.nn.Module, second: torch.nn.Module) -> bool:
@@ -73,6 +81,8 @@ def test_config_file_loads_with_expected_values():
     assert config.target_update_interval == 500
     assert config.tau == 1.0
     assert config.double_dqn is False
+    assert config.dueling is False
+    assert config.stream_hidden_sizes == ()
 
 
 def test_config_file_keeps_defaults_for_missing_keys_and_rejects_unknown_keys(tmp_path):
@@ -99,6 +109,8 @@ def test_config_file_keeps_defaults_for_missing_keys_and_rejects_unknown_keys(tm
         ({"target_update_interval": 0}, "target_update_interval"),
         ({"tau": 0}, "tau"),
         ({"double_dqn": "false"}, "double_dqn"),
+        ({"dueling": 1}, "dueling"),
+        ({"stream_hidden_sizes": (8,)}, "stream_hidden_sizes needs dueling"),
     ],
 )
 def test_config_rejects_invalid_values(overrides, message):
@@ -106,10 +118,60 @@ def test_config_rejects_invalid_values(overrides, message):
         DQNConfig(**overrides)
 
 
-def test_config_round_trips_through_dict():
-    config = DQNConfig.from_yaml(CONFIG_PATH)
+@pytest.mark.parametrize("overrides", [{}, {"dueling": True, "stream_hidden_sizes": [32]}])
+def test_config_round_trips_through_yaml_ready_dict(overrides):
+    config = replace(DQNConfig.from_yaml(CONFIG_PATH), **overrides)
 
-    assert DQNConfig(**config.to_dict()) == config
+    as_dict = config.to_dict()
+
+    assert DQNConfig(**as_dict) == config
+    assert yaml.safe_load(yaml.safe_dump(as_dict)) == as_dict
+
+
+@pytest.mark.parametrize(
+    ("dueling", "double_dqn", "variant"),
+    [
+        (False, False, "DQN"),
+        (False, True, "Double DQN"),
+        (True, False, "Dueling DQN"),
+        (True, True, "Dueling Double DQN"),
+    ],
+)
+def test_config_names_its_variant(dueling, double_dqn, variant):
+    assert DQNConfig(dueling=dueling, double_dqn=double_dqn).variant == variant
+
+
+# Architecture
+
+
+def test_standard_architecture_is_the_default():
+    agent = make_agent()
+
+    assert type(agent.online_network) is QNetwork
+    assert type(agent.target_network) is QNetwork
+
+
+def test_dueling_architecture_is_enabled_from_yaml(tmp_path):
+    path = tmp_path / "dueling.yaml"
+    path.write_text("dqn:\n  hidden_sizes: [32]\n  dueling: true\n  stream_hidden_sizes: [16]\n")
+    config = DQNConfig.from_yaml(path)
+
+    agent = DQNAgent(OBSERVATION_DIM, NUM_ACTIONS, config=config, seed=0)
+
+    assert (config.dueling, config.stream_hidden_sizes) == (True, (16,))
+    for network in (agent.online_network, agent.target_network):
+        assert isinstance(network, DuelingQNetwork)
+        assert (network.hidden_sizes, network.stream_hidden_sizes) == ((32,), (16,))
+    assert parameters_equal(agent.online_network, agent.target_network)
+
+
+def test_dueling_agents_with_the_same_seed_match():
+    first, second = make_agent(seed=4, dueling=True), make_agent(seed=4, dueling=True)
+
+    assert parameters_equal(first.online_network, second.online_network)
+    assert not parameters_equal(
+        first.online_network, make_agent(seed=5, dueling=True).online_network
+    )
 
 
 # Action selection
@@ -224,8 +286,9 @@ def test_double_dqn_is_enabled_from_yaml(tmp_path):
     assert DQNConfig.from_yaml(path).double_dqn is True
 
 
-def test_double_dqn_targets_select_with_online_network_and_evaluate_with_target():
-    agent = make_agent(hidden_sizes=(), gamma=0.9, double_dqn=True)
+@pytest.mark.parametrize("dueling", [False, True])
+def test_double_dqn_targets_select_with_online_network_and_evaluate_with_target(dueling):
+    agent = make_agent(hidden_sizes=(), gamma=0.9, double_dqn=True, dueling=dueling)
     set_constant_q_values(agent.online_network, [1.0, 5.0, 2.0])  # selects action 1
     set_constant_q_values(agent.target_network, [10.0, 3.0, 7.0])  # values it at 3
     batch = make_batch(
@@ -283,8 +346,9 @@ def test_double_dqn_equals_dqn_while_both_networks_agree():
     torch.testing.assert_close(double.compute_targets(batch), standard.compute_targets(batch))
 
 
-def test_double_dqn_update_trains_the_online_network():
-    agent = make_agent(double_dqn=True)
+@pytest.mark.parametrize("dueling", [False, True])
+def test_double_dqn_update_trains_the_online_network(dueling):
+    agent = make_agent(double_dqn=True, dueling=dueling)
     fill(agent, 20)
     target_before = [parameter.clone() for parameter in agent.target_network.parameters()]
     online_before = [parameter.clone() for parameter in agent.online_network.parameters()]
@@ -353,8 +417,12 @@ def test_gradients_are_clipped_to_max_norm():
     assert total_norm.item() <= 0.01 * (1 + 1e-4)
 
 
-def test_agent_learns_rewarding_action_in_one_step_task():
-    agent = make_agent(seed=1, learning_rate=0.01, batch_size=16)
+@pytest.mark.parametrize(
+    "overrides",
+    [{}, {"double_dqn": True}, {"dueling": True}, {"dueling": True, "double_dqn": True}],
+)
+def test_agent_learns_rewarding_action_in_one_step_task(overrides):
+    agent = make_agent(seed=1, learning_rate=0.01, batch_size=16, **overrides)
     observation = np.array([1, 0, 0, 0], dtype=np.int32)
     for index in range(60):
         action = index % NUM_ACTIONS
@@ -409,12 +477,13 @@ def test_soft_sync_moves_target_by_tau():
 # Checkpoints
 
 
-def test_state_dict_restores_learned_state_into_another_agent():
-    trained = make_agent(seed=0, target_update_interval=2)
+@pytest.mark.parametrize("dueling", [False, True])
+def test_state_dict_restores_learned_state_into_another_agent(dueling):
+    trained = make_agent(seed=0, target_update_interval=2, dueling=dueling)
     fill(trained, 20)
     for _ in range(3):
         trained.update()
-    restored = make_agent(seed=1, target_update_interval=2)
+    restored = make_agent(seed=1, target_update_interval=2, dueling=dueling)
 
     restored.load_state_dict(trained.state_dict())
 
@@ -429,8 +498,9 @@ def test_state_dict_restores_learned_state_into_another_agent():
 # Integration
 
 
-def test_acts_and_learns_on_device(device):
-    agent = make_agent(device=device)
+@pytest.mark.parametrize("dueling", [False, True])
+def test_acts_and_learns_on_device(device, dueling):
+    agent = make_agent(device=device, dueling=dueling)
     fill(agent, 20)
 
     action = agent.act(np.zeros(OBSERVATION_DIM, dtype=np.int32))

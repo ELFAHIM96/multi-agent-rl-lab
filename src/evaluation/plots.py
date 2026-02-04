@@ -14,11 +14,13 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.ticker import PercentFormatter
 
-from evaluation.policies import ALGORITHM_LABELS, ALGORITHMS, IDDQN, IDQN
+from evaluation.policies import ALGORITHM_LABELS, ALGORITHMS, IDQN, TRAINED_ALGORITHMS
 from utils.style import BASELINE, CATEGORICAL_COLORS, GRIDLINE, INK, SECONDARY_INK, SURFACE
 
 # Colours follow the algorithm, not its position in a chart.
-ALGORITHM_COLORS = dict(zip((*ALGORITHMS, IDDQN), CATEGORICAL_COLORS, strict=False))
+ALGORITHM_COLORS = dict(
+    zip(dict.fromkeys((*ALGORITHMS, *TRAINED_ALGORITHMS)), CATEGORICAL_COLORS, strict=False)
+)
 FALLBACK_COLOR = SECONDARY_INK
 BAR_WIDTH = 0.6
 # Run dots sit just right of their bar, clear of the mean label above the bar.
@@ -125,7 +127,7 @@ def plot_learning_curves(
         training_metrics: Each run's ``metrics.csv`` from training, keyed by run name.
         path: Image file to write; its extension picks the format.
         window: Episodes in the rolling mean that smooths each curve.
-        algorithms: Algorithm of each run, such as ``"idqn"`` or ``"iddqn"``; runs of
+        algorithms: Algorithm of each run, such as ``"idqn"`` or ``"dueling_iddqn"``; runs of
             the same algorithm are averaged together. Defaults to ``"idqn"`` for all.
     """
     if not training_metrics:

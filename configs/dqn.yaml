@@ -1,6 +1,13 @@
 dqn:
-  # Q-network
+  # Q-network: hidden layer widths, shared by both streams of a dueling network
   hidden_sizes: [64, 64]
+
+  # Architecture. false = standard Q-network. true = dueling network: the hidden
+  # layers feed a state-value stream and an action-advantage stream, each with its
+  # own stream_hidden_sizes hidden layers ([] = one linear layer per stream),
+  # combined as Q = V + A - mean(A). Works with DQN, Double DQN and Independent DQN.
+  dueling: false
+  stream_hidden_sizes: []
 
   # Optimisation
   learning_rate: 0.001

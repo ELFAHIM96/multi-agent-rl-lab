@@ -1,5 +1,6 @@
 """Neural network models."""
 
-from models.q_network import QNetwork
+from models.dueling_network import DuelingQNetwork
+from models.q_network import QNetwork, QNetworkBase
 
-__all__ = ["QNetwork"]
+__all__ = ["DuelingQNetwork", "QNetwork", "QNetworkBase"]

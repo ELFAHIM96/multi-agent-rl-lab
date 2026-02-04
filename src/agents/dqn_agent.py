@@ -11,6 +11,7 @@ import yaml
 from torch import nn
 
 from agents.base_agent import BaseAgent
+from models.dueling_network import DuelingQNetwork
 from models.q_network import QNetwork
 from utils.replay_buffer import ReplayBatch, ReplayBuffer
 
@@ -32,9 +33,12 @@ class DQNConfig:
     target_update_interval: int = 500
     tau: float = 1.0
     double_dqn: bool = False
+    dueling: bool = False
+    stream_hidden_sizes: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "hidden_sizes", tuple(self.hidden_sizes))
+        object.__setattr__(self, "stream_hidden_sizes", tuple(self.stream_hidden_sizes))
         checks = {
             "learning_rate must be positive": self.learning_rate > 0,
             "gamma must be in [0, 1]": 0 <= self.gamma <= 1,
@@ -48,6 +52,8 @@ class DQNConfig:
             "target_update_interval must be positive": self.target_update_interval > 0,
             "tau must be in (0, 1]": 0 < self.tau <= 1,
             "double_dqn must be true or false": isinstance(self.double_dqn, bool),
+            "dueling must be true or false": isinstance(self.dueling, bool),
+            "stream_hidden_sizes needs dueling: true": self.dueling or not self.stream_hidden_sizes,
         }
         for message, valid in checks.items():
             if not valid:
@@ -63,9 +69,18 @@ class DQNConfig:
             data: dict[str, Any] = yaml.safe_load(file) or {}
         return cls(**data.get(section, {}))
 
+    @property
+    def variant(self) -> str:
+        """Readable name of the configured DQN variant, such as ``"Dueling Double DQN"``."""
+        flags = (("Dueling", self.dueling), ("Double", self.double_dqn))
+        return " ".join([*(name for name, on in flags if on), "DQN"])
+
     def to_dict(self) -> dict[str, Any]:
-        """Return the configuration as a plain dictionary, for logging."""
-        return asdict(self)
+        """Return the configuration as a plain, YAML-ready dictionary (lists, not tuples)."""
+        return {
+            key: list(value) if isinstance(value, tuple) else value
+            for key, value in asdict(self).items()
+        }
 
 
 class DQNAgent(BaseAgent):
@@ -107,7 +122,7 @@ class DQNAgent(BaseAgent):
         network_seed, exploration_seed, buffer_seed = np.random.SeedSequence(seed).spawn(3)
         with torch.random.fork_rng(devices=[]):
             torch.manual_seed(int(network_seed.generate_state(1)[0]))
-            online = QNetwork(observation_dim, num_actions, self.config.hidden_sizes)
+            online = self._build_network(observation_dim, num_actions)
         self.online_network = online.to(self.device)
         self.target_network = copy.deepcopy(self.online_network)
         self.target_network.requires_grad_(False)
@@ -121,6 +136,15 @@ class DQNAgent(BaseAgent):
         self.training = True
         self.num_steps = 0
         self.num_updates = 0
+
+    def _build_network(self, observation_dim: int, num_actions: int) -> nn.Module:
+        """Return the standard or, with ``config.dueling``, the dueling Q-network."""
+        config = self.config
+        if config.dueling:
+            return DuelingQNetwork(
+                observation_dim, num_actions, config.hidden_sizes, config.stream_hidden_sizes
+            )
+        return QNetwork(observation_dim, num_actions, config.hidden_sizes)
 
     @property
     def epsilon(self) -> float:

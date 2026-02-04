@@ -92,10 +92,8 @@ class ExperimentConfig:
         Saving this dictionary to one YAML file gives a file that can be passed as
         all three paths of :meth:`from_yaml` to rerun the experiment.
         """
-        agent = self.agent.to_dict()
-        agent["hidden_sizes"] = list(agent["hidden_sizes"])
         return {
             ENVIRONMENT_SECTION: dict(self.environment),
-            AGENT_SECTION: agent,
+            AGENT_SECTION: self.agent.to_dict(),
             TRAINING_SECTION: asdict(self.training),
         }

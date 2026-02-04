@@ -94,7 +94,7 @@ class Trainer:
         logger.info(
             "Training %d %s agents on %s for %d episodes; writing to %s",
             len(self.algorithm.agents),
-            "Double DQN" if self.config.agent.double_dqn else "DQN",
+            self.config.agent.variant,
             self.device,
             settings.num_episodes,
             self.output_dir,

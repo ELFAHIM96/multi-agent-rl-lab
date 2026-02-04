@@ -19,9 +19,26 @@ from utils.seeding import spawn_seeds
 BASELINES: dict[str, type[BaseAgent]] = {"random": RandomAgent, "greedy": GreedyAgent}
 IDQN = "idqn"
 ALGORITHMS = (*BASELINES, IDQN)
-# Trained runs are reported under the variant they were trained with.
+# Trained runs are reported under the variant they were trained with, keyed by the
+# agent config's (dueling, double_dqn) flags.
 IDDQN = "iddqn"
-ALGORITHM_LABELS = {"random": "Random", "greedy": "Greedy", IDQN: "IDQN", IDDQN: "Double IDQN"}
+DUELING_IDQN = "dueling_idqn"
+DUELING_IDDQN = "dueling_iddqn"
+TRAINED_VARIANTS = {
+    (False, False): IDQN,
+    (False, True): IDDQN,
+    (True, False): DUELING_IDQN,
+    (True, True): DUELING_IDDQN,
+}
+TRAINED_ALGORITHMS = tuple(TRAINED_VARIANTS.values())
+ALGORITHM_LABELS = {
+    "random": "Random",
+    "greedy": "Greedy",
+    IDQN: "IDQN",
+    IDDQN: "Double IDQN",
+    DUELING_IDQN: "Dueling IDQN",
+    DUELING_IDDQN: "Dueling Double IDQN",
+}
 
 
 class MultiAgentPolicy(Protocol):
@@ -105,5 +122,6 @@ def load_idqn(
 
 
 def trained_algorithm(policy: IndependentDQN) -> str:
-    """Return ``"iddqn"`` for a run trained with Double DQN, otherwise ``"idqn"``."""
-    return IDDQN if policy[policy.agents[0]].config.double_dqn else IDQN
+    """Return the variant a run was trained as, such as ``"idqn"`` or ``"dueling_iddqn"``."""
+    config = policy[policy.agents[0]].config
+    return TRAINED_VARIANTS[config.dueling, config.double_dqn]
