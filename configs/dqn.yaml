@@ -19,6 +19,17 @@ dqn:
   buffer_capacity: 50000
   learning_starts: 1000  # transitions stored before the first update
 
+  # Sampling. false = uniform. true = prioritized experience replay: a transition is
+  # sampled with probability proportional to (|TD error| + priority_epsilon) **
+  # priority_alpha (0 = uniform, 1 = fully proportional); new transitions start at the
+  # highest priority. Importance-sampling weights with exponent priority_beta, rising
+  # linearly to 1 over priority_beta_annealing_steps updates, correct the bias.
+  prioritized_replay: false
+  priority_alpha: 0.6
+  priority_beta: 0.4
+  priority_beta_annealing_steps: 10000
+  priority_epsilon: 1.0e-6
+
   # Epsilon-greedy exploration, decayed linearly per stored transition
   epsilon_start: 1.0
   epsilon_end: 0.05

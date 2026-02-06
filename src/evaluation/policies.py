@@ -21,11 +21,17 @@ IDQN = "idqn"
 ALGORITHMS = (*BASELINES, IDQN)
 # Trained runs are reported under the variant they were trained with, keyed by
 # DQNConfig.variant; the label of each is that variant, independent ("I") per agent.
+# Chart colours follow this order, and the palette runs out after the PER Double
+# variant: the last two share the neutral fallback colour.
 TRAINED_VARIANTS = {
     "DQN": IDQN,
     "Double DQN": "iddqn",
     "Dueling DQN": "dueling_idqn",
     "Dueling Double DQN": "dueling_iddqn",
+    "PER DQN": "per_idqn",
+    "PER Double DQN": "per_iddqn",
+    "PER Dueling DQN": "per_dueling_idqn",
+    "PER Dueling Double DQN": "per_dueling_iddqn",
 }
 TRAINED_ALGORITHMS = tuple(TRAINED_VARIANTS.values())
 ALGORITHM_LABELS = {

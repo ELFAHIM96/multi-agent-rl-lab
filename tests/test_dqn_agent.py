@@ -361,10 +361,22 @@ def test_loss_is_huber_on_chosen_action():
     set_constant_q_values(agent.online_network, [0.0, 0.0, 0.0])
     batch = make_batch(rewards=[0.5, 3.0], terminated=[1.0, 1.0], truncated=[0.0, 0.0])
 
-    loss = agent.compute_loss(batch)
+    loss, td_errors = agent.compute_loss(batch)
 
     # Quadratic below 1 (0.5 * 0.5**2), linear above (3.0 - 0.5).
     assert loss.item() == pytest.approx((0.125 + 2.5) / 2)
+    torch.testing.assert_close(td_errors, torch.tensor([-0.5, -3.0]))
+    assert not td_errors.requires_grad
+
+
+def test_importance_weights_scale_each_transition_loss():
+    agent = make_agent(hidden_sizes=())
+    set_constant_q_values(agent.online_network, [0.0, 0.0, 0.0])
+    batch = make_batch(rewards=[0.5, 3.0], terminated=[1.0, 1.0], truncated=[0.0, 0.0])
+
+    loss, _ = agent.compute_loss(batch._replace(weights=torch.tensor([1.0, 0.2])))
+
+    assert loss.item() == pytest.approx((0.125 + 0.2 * 2.5) / 2)
 
 
 # Learning updates

@@ -20,6 +20,10 @@ class ReplayBatch(NamedTuple):
 
     ``terminated`` and ``truncated`` are ``1.0`` when the flag was set and ``0.0`` otherwise,
     so a TD target can be written as ``rewards + gamma * (1 - terminated) * next_value``.
+
+    Uniform sampling leaves ``weights`` and ``indices`` as ``None``. Prioritized sampling
+    sets ``weights`` to the ``(B,)`` ``float32`` importance-sampling weights and
+    ``indices`` to the buffer slots sampled, for updating their priorities afterwards.
     """
 
     observations: torch.Tensor
@@ -28,6 +32,8 @@ class ReplayBatch(NamedTuple):
     next_observations: torch.Tensor
     terminated: torch.Tensor
     truncated: torch.Tensor
+    weights: torch.Tensor | None = None
+    indices: np.ndarray | None = None
 
 
 class ReplayBuffer:
@@ -109,6 +115,11 @@ class ReplayBuffer:
             batch_size: Number of transitions; must not exceed ``len(self)``.
             device: Device on which the returned tensors are placed.
         """
+        self._check_batch_size(batch_size)
+        indices = self._rng.choice(self._size, size=batch_size, replace=False)
+        return self._batch(indices, device)
+
+    def _check_batch_size(self, batch_size: int) -> None:
         if batch_size < 1:
             raise ValueError("batch_size must be positive")
         if batch_size > self._size:
@@ -116,7 +127,8 @@ class ReplayBuffer:
                 f"cannot sample {batch_size} transitions from a buffer holding {self._size}"
             )
 
-        indices = self._rng.choice(self._size, size=batch_size, replace=False)
+    def _batch(self, indices: np.ndarray, device: torch.device | str) -> ReplayBatch:
+        """Return the transitions stored at ``indices`` as tensors on ``device``."""
         return ReplayBatch(
             observations=_to_tensor(self._observations[indices], device),
             actions=_to_tensor(self._actions[indices], device),

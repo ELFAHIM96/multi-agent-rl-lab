@@ -26,8 +26,11 @@ def fill(buffer: ReplayBuffer, count: int, start: int = 0) -> None:
 
 
 def assert_batches_equal(first: ReplayBatch, second: ReplayBatch) -> None:
-    for first_field, second_field in zip(first, second, strict=True):
-        assert torch.equal(first_field, second_field)
+    for name, first_field, second_field in zip(ReplayBatch._fields, first, second, strict=True):
+        if isinstance(first_field, torch.Tensor):
+            assert torch.equal(first_field, second_field), name
+        else:  # prioritized indices (NumPy), or None for uniform weights and indices
+            np.testing.assert_array_equal(first_field, second_field, err_msg=name)
 
 
 def test_add_stores_every_field():
@@ -122,7 +125,8 @@ def test_batch_dimensions_and_dtypes():
     assert batch.rewards.dtype == torch.float32
     assert batch.terminated.dtype == torch.float32
     assert batch.truncated.dtype == torch.float32
-    assert all(tensor.device.type == "cpu" for tensor in batch)
+    assert (batch.weights, batch.indices) == (None, None)
+    assert all(field.device.type == "cpu" for field in batch if field is not None)
 
 
 def test_multidimensional_observations_keep_their_shape():

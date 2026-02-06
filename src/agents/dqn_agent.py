@@ -13,7 +13,9 @@ from torch import nn
 from agents.base_agent import BaseAgent
 from models.dueling_network import DuelingQNetwork
 from models.q_network import QNetwork
-from utils.replay_buffer import ReplayBatch, ReplayBuffer
+from utils.prioritized_replay_buffer import PrioritizedReplayBuffer
+from utils.replay_buffer import ReplayBatch, ReplayBuffer, SeedLike
+from utils.schedules import linear_schedule
 
 
 @dataclass(frozen=True)
@@ -35,6 +37,11 @@ class DQNConfig:
     double_dqn: bool = False
     dueling: bool = False
     stream_hidden_sizes: tuple[int, ...] = ()
+    prioritized_replay: bool = False
+    priority_alpha: float = 0.6
+    priority_beta: float = 0.4
+    priority_beta_annealing_steps: int = 10_000
+    priority_epsilon: float = 1e-6
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "hidden_sizes", tuple(self.hidden_sizes))
@@ -54,6 +61,8 @@ class DQNConfig:
             "double_dqn must be true or false": isinstance(self.double_dqn, bool),
             "dueling must be true or false": isinstance(self.dueling, bool),
             "stream_hidden_sizes needs dueling: true": self.dueling or not self.stream_hidden_sizes,
+            # The priority_* values are checked by PrioritizedReplayBuffer when it is built.
+            "prioritized_replay must be true or false": isinstance(self.prioritized_replay, bool),
         }
         for message, valid in checks.items():
             if not valid:
@@ -71,8 +80,12 @@ class DQNConfig:
 
     @property
     def variant(self) -> str:
-        """Readable name of the configured DQN variant, such as ``"Dueling Double DQN"``."""
-        flags = (("Dueling", self.dueling), ("Double", self.double_dqn))
+        """Readable name of the configured DQN variant, such as ``"PER Dueling Double DQN"``."""
+        flags = (
+            ("PER", self.prioritized_replay),
+            ("Dueling", self.dueling),
+            ("Double", self.double_dqn),
+        )
         return " ".join([*(name for name, on in flags if on), "DQN"])
 
     def to_dict(self) -> dict[str, Any]:
@@ -131,7 +144,7 @@ class DQNAgent(BaseAgent):
         self.optimizer = torch.optim.Adam(
             self.online_network.parameters(), lr=self.config.learning_rate
         )
-        self.replay_buffer = ReplayBuffer(self.config.buffer_capacity, seed=buffer_seed)
+        self.replay_buffer = self._build_replay_buffer(buffer_seed)
         self._rng = np.random.default_rng(exploration_seed)
         self.training = True
         self.num_steps = 0
@@ -146,14 +159,27 @@ class DQNAgent(BaseAgent):
             )
         return QNetwork(observation_dim, num_actions, config.hidden_sizes)
 
+    def _build_replay_buffer(self, seed: SeedLike) -> ReplayBuffer:
+        """Return a uniform or, with ``config.prioritized_replay``, a prioritized buffer."""
+        config = self.config
+        if config.prioritized_replay:
+            return PrioritizedReplayBuffer(
+                config.buffer_capacity,
+                alpha=config.priority_alpha,
+                beta=config.priority_beta,
+                beta_annealing_steps=config.priority_beta_annealing_steps,
+                epsilon=config.priority_epsilon,
+                seed=seed,
+            )
+        return ReplayBuffer(config.buffer_capacity, seed=seed)
+
     @property
     def epsilon(self) -> float:
         """Exploration rate, decayed linearly with the number of stored transitions."""
         config = self.config
-        if self.num_steps >= config.epsilon_decay_steps:
-            return config.epsilon_end
-        progress = self.num_steps / config.epsilon_decay_steps
-        return config.epsilon_start + progress * (config.epsilon_end - config.epsilon_start)
+        return linear_schedule(
+            config.epsilon_start, config.epsilon_end, config.epsilon_decay_steps, self.num_steps
+        )
 
     def train(self, mode: bool = True) -> Self:
         """Switch to training mode (epsilon-greedy) or, with ``mode=False``, evaluation."""
@@ -199,30 +225,44 @@ class DQNAgent(BaseAgent):
         """Run one gradient step on a sampled batch and return its loss.
 
         Returns ``None`` without updating while the buffer holds fewer than
-        ``max(batch_size, learning_starts)`` transitions. The target network is
-        synchronised every ``target_update_interval`` updates.
+        ``max(batch_size, learning_starts)`` transitions. With prioritized replay, the
+        sampled transitions' priorities are then set from their new TD errors. The
+        target network is synchronised every ``target_update_interval`` updates.
         """
         if len(self.replay_buffer) < max(self.config.batch_size, self.config.learning_starts):
             return None
 
         batch = self.replay_buffer.sample(self.config.batch_size, device=self.device)
-        loss = self.compute_loss(batch)
+        loss, td_errors = self.compute_loss(batch)
 
         self.optimizer.zero_grad()
         loss.backward()
         nn.utils.clip_grad_norm_(self.online_network.parameters(), self.config.max_grad_norm)
         self.optimizer.step()
+        if isinstance(self.replay_buffer, PrioritizedReplayBuffer):
+            self.replay_buffer.update_priorities(batch.indices, td_errors.cpu().numpy())
 
         self.num_updates += 1
         if self.num_updates % self.config.target_update_interval == 0:
             self.sync_target_network()
         return loss.item()
 
-    def compute_loss(self, batch: ReplayBatch) -> torch.Tensor:
-        """Huber loss between Q(s, a) and the Bellman targets of ``batch``."""
+    def compute_loss(self, batch: ReplayBatch) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return the Huber loss between Q(s, a) and the Bellman targets, and the TD errors.
+
+        With importance-sampling ``batch.weights`` (prioritized replay), each
+        transition's loss is scaled by its weight before averaging. The TD errors,
+        ``Q(s, a) - target`` per transition, are detached from the graph.
+        """
         q_values = self.online_network(batch.observations)
         chosen_q_values = q_values.gather(1, batch.actions.unsqueeze(1)).squeeze(1)
-        return nn.functional.smooth_l1_loss(chosen_q_values, self.compute_targets(batch))
+        targets = self.compute_targets(batch)
+        if batch.weights is None:
+            loss = nn.functional.smooth_l1_loss(chosen_q_values, targets)
+        else:
+            losses = nn.functional.smooth_l1_loss(chosen_q_values, targets, reduction="none")
+            loss = (batch.weights * losses).mean()
+        return loss, (chosen_q_values - targets).detach()
 
     @torch.no_grad()
     def compute_targets(self, batch: ReplayBatch) -> torch.Tensor:
