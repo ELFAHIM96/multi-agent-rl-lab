@@ -64,6 +64,7 @@ VARIANT_CONFIGS = {
     "iddqn": {"double_dqn": True},
     "dueling_idqn": {"dueling": True, "stream_hidden_sizes": (8,)},
     "dueling_iddqn": {"dueling": True, "double_dqn": True},
+    "per_iddqn": {"prioritized_replay": True, "double_dqn": True},
 }
 
 

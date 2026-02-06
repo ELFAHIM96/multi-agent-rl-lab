@@ -10,6 +10,7 @@ from agents.dqn_agent import DQNAgent, DQNConfig
 from algorithms.idqn import IndependentDQN
 from environments.grid_world import GridWorld
 from models import DuelingQNetwork, QNetwork
+from utils.prioritized_replay_buffer import PrioritizedReplayBuffer
 
 CONFIG = DQNConfig(
     hidden_sizes=(16,),
@@ -24,6 +25,7 @@ NUM_ACTIONS = 5
 
 
 DUELING_DOUBLE_CONFIG = replace(CONFIG, dueling=True, double_dqn=True, stream_hidden_sizes=(8,))
+PER_CONFIG = replace(CONFIG, prioritized_replay=True)
 
 
 def make_idqn(
@@ -129,6 +131,22 @@ def test_learners_own_separate_networks_optimizers_and_buffers(config, network_t
         id(p) for group in first.optimizer.param_groups for p in group["params"]
     }
     assert optimizer_parameters == {id(p) for p in first.online_network.parameters()}
+
+
+def test_each_learner_keeps_its_own_prioritized_replay():
+    idqn = make_idqn(num_agents=2, config=PER_CONFIG)
+    for _ in range(8):
+        observe_step(idqn, idqn.agents)
+
+    idqn.update()
+
+    first, second = (idqn[agent].replay_buffer for agent in idqn.agents)
+    assert isinstance(first, PrioritizedReplayBuffer)
+    assert isinstance(second, PrioritizedReplayBuffer)
+    assert first is not second
+    assert first.num_samples == second.num_samples == 1
+    # Each learner's TD errors set only its own priorities.
+    assert not np.array_equal(first.probabilities(), second.probabilities())
 
 
 @pytest.mark.parametrize("config", [CONFIG, DUELING_DOUBLE_CONFIG])
@@ -332,7 +350,14 @@ def test_acts_and_learns_on_device(device):
 
 
 @pytest.mark.parametrize(
-    "config", [CONFIG, replace(CONFIG, double_dqn=True), DUELING_DOUBLE_CONFIG]
+    "config",
+    [
+        CONFIG,
+        replace(CONFIG, double_dqn=True),
+        DUELING_DOUBLE_CONFIG,
+        PER_CONFIG,
+    ],
+    ids=["dqn", "double", "dueling_double", "per"],
 )
 @pytest.mark.parametrize("num_agents", [2, 3])
 def test_learns_from_grid_world_episodes(num_agents, config):

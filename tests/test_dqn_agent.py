@@ -1,3 +1,4 @@
+import copy
 from dataclasses import replace
 from pathlib import Path
 
@@ -9,7 +10,8 @@ import yaml
 from agents.dqn_agent import DQNAgent, DQNConfig
 from environments.grid_world import GridWorld
 from models import DuelingQNetwork, QNetwork
-from utils.replay_buffer import ReplayBatch
+from utils.prioritized_replay_buffer import PrioritizedReplayBuffer
+from utils.replay_buffer import ReplayBatch, ReplayBuffer
 
 CONFIG_PATH = Path(__file__).parents[1] / "configs" / "dqn.yaml"
 OBSERVATION_DIM = 4
@@ -83,6 +85,10 @@ def test_config_file_loads_with_expected_values():
     assert config.double_dqn is False
     assert config.dueling is False
     assert config.stream_hidden_sizes == ()
+    assert config.prioritized_replay is False
+    assert (config.priority_alpha, config.priority_beta) == (0.6, 0.4)
+    assert config.priority_beta_annealing_steps == 10_000
+    assert config.priority_epsilon == 1e-6
 
 
 def test_config_file_keeps_defaults_for_missing_keys_and_rejects_unknown_keys(tmp_path):
@@ -111,6 +117,7 @@ def test_config_file_keeps_defaults_for_missing_keys_and_rejects_unknown_keys(tm
         ({"double_dqn": "false"}, "double_dqn"),
         ({"dueling": 1}, "dueling"),
         ({"stream_hidden_sizes": (8,)}, "stream_hidden_sizes needs dueling"),
+        ({"prioritized_replay": "true"}, "prioritized_replay"),
     ],
 )
 def test_config_rejects_invalid_values(overrides, message):
@@ -129,16 +136,21 @@ def test_config_round_trips_through_yaml_ready_dict(overrides):
 
 
 @pytest.mark.parametrize(
-    ("dueling", "double_dqn", "variant"),
+    ("overrides", "variant"),
     [
-        (False, False, "DQN"),
-        (False, True, "Double DQN"),
-        (True, False, "Dueling DQN"),
-        (True, True, "Dueling Double DQN"),
+        ({}, "DQN"),
+        ({"double_dqn": True}, "Double DQN"),
+        ({"dueling": True}, "Dueling DQN"),
+        ({"dueling": True, "double_dqn": True}, "Dueling Double DQN"),
+        ({"prioritized_replay": True}, "PER DQN"),
+        (
+            {"prioritized_replay": True, "dueling": True, "double_dqn": True},
+            "PER Dueling Double DQN",
+        ),
     ],
 )
-def test_config_names_its_variant(dueling, double_dqn, variant):
-    assert DQNConfig(dueling=dueling, double_dqn=double_dqn).variant == variant
+def test_config_names_its_variant(overrides, variant):
+    assert DQNConfig(**overrides).variant == variant
 
 
 # Architecture
@@ -162,6 +174,62 @@ def test_dueling_architecture_is_enabled_from_yaml(tmp_path):
     for network in (agent.online_network, agent.target_network):
         assert isinstance(network, DuelingQNetwork)
         assert (network.hidden_sizes, network.stream_hidden_sizes) == ((32,), (16,))
+
+
+# Replay
+
+
+def test_uniform_replay_is_the_default():
+    assert type(make_agent().replay_buffer) is ReplayBuffer
+
+
+def test_prioritized_replay_is_enabled_from_yaml(tmp_path):
+    path = tmp_path / "per.yaml"
+    path.write_text(
+        "dqn:\n  prioritized_replay: true\n  priority_alpha: 0.7\n  priority_beta: 0.5\n"
+        "  priority_beta_annealing_steps: 200\n  priority_epsilon: 0.01\n"
+    )
+
+    buffer = DQNAgent(OBSERVATION_DIM, NUM_ACTIONS, DQNConfig.from_yaml(path)).replay_buffer
+
+    assert isinstance(buffer, PrioritizedReplayBuffer)
+    assert (buffer.alpha, buffer.beta, buffer.epsilon) == (0.7, 0.5, 0.01)
+    assert buffer.beta_annealing_steps == 200
+
+
+def test_invalid_priority_settings_are_rejected_when_the_agent_is_built():
+    with pytest.raises(ValueError, match="alpha must be non-negative"):
+        make_agent(prioritized_replay=True, priority_alpha=-1.0)
+
+
+def test_prioritized_update_sets_priorities_from_the_batch_td_errors():
+    agent = make_agent(prioritized_replay=True, priority_alpha=1.0, priority_epsilon=0.01)
+    fill(agent, 20)
+    buffer = agent.replay_buffer
+    before = copy.deepcopy(agent)  # the networks as they are when the TD errors are measured
+    batch = copy.deepcopy(buffer).sample(agent.config.batch_size)  # what update will draw
+
+    agent.update()
+
+    _, td_errors = before.compute_loss(batch)
+    # Transitions not in the batch keep the initial priority of 1; scale to match it.
+    untouched = np.setdiff1d(np.arange(20), batch.indices)
+    priorities = buffer.probabilities() / buffer.probabilities()[untouched[0]]
+    np.testing.assert_allclose(priorities[untouched], 1.0)
+    np.testing.assert_allclose(
+        priorities[batch.indices], np.abs(td_errors.numpy()) + 0.01, rtol=1e-5
+    )
+    assert buffer.num_samples == agent.num_updates == 1
+
+
+def test_prioritized_update_weights_the_loss_and_anneals_beta():
+    agent = make_agent(prioritized_replay=True, priority_beta=0.5, priority_beta_annealing_steps=2)
+    fill(agent, 20)
+
+    losses = [agent.update() for _ in range(3)]
+
+    assert all(np.isfinite(loss) for loss in losses)
+    assert agent.replay_buffer.beta == 1.0
 
 
 # Action selection
@@ -424,7 +492,14 @@ def test_gradients_are_clipped_to_max_norm():
 
 @pytest.mark.parametrize(
     "overrides",
-    [{}, {"double_dqn": True}, {"dueling": True}, {"dueling": True, "double_dqn": True}],
+    [
+        {},
+        {"double_dqn": True},
+        {"dueling": True},
+        {"dueling": True, "double_dqn": True},
+        {"prioritized_replay": True},
+        {"prioritized_replay": True, "dueling": True, "double_dqn": True},
+    ],
 )
 def test_agent_learns_rewarding_action_in_one_step_task(overrides):
     agent = make_agent(seed=1, learning_rate=0.01, batch_size=16, **overrides)

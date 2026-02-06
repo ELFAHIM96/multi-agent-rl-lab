@@ -322,6 +322,7 @@ def test_train_writes_config_metrics_and_restorable_checkpoint(tmp_path, caplog)
     [
         ({"double_dqn": True}, "Double DQN"),
         ({"dueling": True, "double_dqn": True, "stream_hidden_sizes": (8,)}, "Dueling Double DQN"),
+        ({"prioritized_replay": True, "priority_alpha": 0.5}, "PER DQN"),
     ],
 )
 def test_dqn_variants_run_through_the_training_pipeline_from_yaml(
