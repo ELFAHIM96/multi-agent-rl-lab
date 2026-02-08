@@ -43,3 +43,13 @@ dqn:
   # Double DQN: the online network selects the next action and the target network
   # evaluates it. false = standard DQN, which uses the target network for both.
   double_dqn: false
+
+  # Multi-agent organisation. false = Independent DQN: one learner per agent, each
+  # with its own networks, optimiser and replay buffer. true = Parameter-Sharing DQN:
+  # every agent acts with one shared learner, whose replay buffer collects all
+  # agents' transitions. Parameter sharing needs agents with identical observation
+  # and action spaces.
+  parameter_sharing: false
+  # How a shared learner tells agents apart: none, or one_hot to append the agent's
+  # index to its observation (only with parameter_sharing: true).
+  agent_id_encoding: none

@@ -5,10 +5,10 @@ from typing import Any, Self
 
 import numpy as np
 import torch
-from gymnasium import spaces
 from pettingzoo import ParallelEnv
 
 from agents.dqn_agent import DQNAgent, DQNConfig
+from algorithms.base import space_dimensions
 from utils.seeding import spawn_seeds
 
 
@@ -55,16 +55,10 @@ class IndependentDQN:
         agent_seeds = spawn_seeds(seed, len(env.possible_agents))
         learners = {}
         for agent, agent_seed in zip(env.possible_agents, agent_seeds, strict=True):
-            observation_space = env.observation_space(agent)
-            action_space = env.action_space(agent)
-            if not isinstance(action_space, spaces.Discrete):
-                raise ValueError(f"{agent} must have a Discrete action space")
-            if not isinstance(observation_space, spaces.Box) or len(observation_space.shape) != 1:
-                raise ValueError(f"{agent} must have a one-dimensional Box observation space")
-
+            observation_dim, num_actions = space_dimensions(env, agent)
             learners[agent] = DQNAgent(
-                observation_dim=observation_space.shape[0],
-                num_actions=int(action_space.n),
+                observation_dim=observation_dim,
+                num_actions=num_actions,
                 config=config,
                 seed=agent_seed,
                 device=device,

@@ -1,8 +1,9 @@
-"""Episode loop that trains Independent DQN on GridWorld."""
+"""Episode loop that trains a multi-agent DQN (IDQN or PS-DQN) on GridWorld."""
 
 import logging
 import math
 import re
+import time
 from collections import deque
 from pathlib import Path
 from typing import Any
@@ -11,7 +12,7 @@ import numpy as np
 import torch
 import yaml
 
-from algorithms.idqn import IndependentDQN
+from algorithms import MultiAgentDQN, algorithm_name, count_parameters, make_algorithm
 from environments.grid_world import GridWorld
 from environments.rollout import Step, play_episode
 from training.config import ExperimentConfig
@@ -32,8 +33,9 @@ class Trainer:
     """Run training episodes and record their metrics, config and checkpoints.
 
     The trainer only moves data between the environment and the algorithm: action
-    selection, transition storage and learning updates all happen inside
-    :class:`IndependentDQN` and its :class:`DQNAgent` learners.
+    selection, transition storage and learning updates all happen inside the
+    algorithm chosen by the agent config (:func:`algorithms.make_algorithm`), Independent
+    or Parameter-Sharing DQN, and its :class:`DQNAgent` learners.
 
     One seed controls the whole run. Agent learners and environment resets each get
     their own seed stream derived from it, so the same configuration reproduces the
@@ -50,10 +52,12 @@ class Trainer:
     - ``metrics.csv``: one :class:`EpisodeMetrics` row per episode;
     - ``checkpoints/episode_<n>.pt``: every ``checkpoint_interval`` episodes and at
       the end, with each learner's networks, optimiser and counters.
+
+    After :meth:`train`, ``training_time_s`` holds the wall-clock time it took.
     """
 
     def __init__(self, config: ExperimentConfig, output_dir: str | Path | None = None) -> None:
-        """Build the environment and one learner per agent.
+        """Build the environment and the algorithm's learners.
 
         Args:
             config: The experiment to run.
@@ -72,7 +76,7 @@ class Trainer:
         agent_seed, environment_seed = np.random.SeedSequence(seed).spawn(2)
 
         self.env = GridWorld(**config.environment)
-        self.algorithm = IndependentDQN.from_env(
+        self.algorithm: MultiAgentDQN = make_algorithm(
             self.env,
             config.agent,
             seed=int(agent_seed.generate_state(1)[0]),
@@ -82,6 +86,7 @@ class Trainer:
         self._recent_successes: deque[bool] = deque(maxlen=config.training.success_window)
         self.total_steps = 0
         self.episodes_completed = 0
+        self.training_time_s = 0.0
 
     def train(self) -> list[EpisodeMetrics]:
         """Run every configured episode and return their metrics, in order."""
@@ -92,14 +97,16 @@ class Trainer:
         self.save_config()
         self.algorithm.train()
         logger.info(
-            "Training %d %s agents on %s for %d episodes; writing to %s",
+            "Training %d agents with %s (%d parameters) on %s for %d episodes; writing to %s",
             len(self.algorithm.agents),
-            self.config.agent.variant,
+            algorithm_name(self.config.agent),
+            count_parameters(self.algorithm),
             self.device,
             settings.num_episodes,
             self.output_dir,
         )
 
+        start = time.perf_counter()
         history = []
         interval = settings.checkpoint_interval
         with CSVMetricsWriter(self.output_dir / METRICS_FILE, self.env.possible_agents) as writer:
@@ -112,6 +119,8 @@ class Trainer:
                     self._log(metrics)
                 if (interval and episode % interval == 0) or episode == settings.num_episodes:
                     self.save_checkpoint()
+        self.training_time_s = time.perf_counter() - start
+        logger.info("Trained %d episodes in %.1f s", settings.num_episodes, self.training_time_s)
         return history
 
     def run_episode(self) -> EpisodeMetrics:
@@ -186,7 +195,7 @@ class Trainer:
 
 
 def load_checkpoint(
-    path: str | Path, algorithm: IndependentDQN, device: torch.device | str = "cpu"
+    path: str | Path, algorithm: MultiAgentDQN, device: torch.device | str = "cpu"
 ) -> dict[str, Any]:
     """Load a checkpoint saved by :meth:`Trainer.save_checkpoint` into ``algorithm``.
 

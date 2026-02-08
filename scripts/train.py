@@ -1,5 +1,7 @@
 #!/usr/bin/env python
-"""Train Independent DQN on GridWorld from YAML configuration files.
+"""Train Independent or Parameter-Sharing DQN on GridWorld from YAML configuration files.
+
+The agent config picks the algorithm: ``parameter_sharing: true`` trains PS-DQN.
 
 Examples::
 

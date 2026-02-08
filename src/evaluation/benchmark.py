@@ -1,4 +1,4 @@
-"""Benchmark the baselines and trained IDQN runs on the same evaluation episodes."""
+"""Benchmark the baselines and trained IDQN and PS-DQN runs on the same evaluation episodes."""
 
 import glob
 import logging
@@ -10,17 +10,19 @@ from typing import Any, Self
 import pandas as pd
 import yaml
 
+from algorithms import MultiAgentDQN
 from environments.grid_world import GridWorld
 from evaluation.metrics import episodes_frame, summarize_algorithms, summarize_runs
 from evaluation.plots import plot_comparison, plot_learning_curves
 from evaluation.policies import (
     ALGORITHM_LABELS,
     ALGORITHMS,
-    IDQN,
-    TRAINED_ALGORITHMS,
-    load_idqn,
+    BASELINES,
+    TRAINED_VARIANTS,
+    load_trained_run,
     make_baseline,
     trained_algorithm,
+    trained_family,
 )
 from evaluation.runner import EpisodeResult, evaluate, evaluation_seeds
 from training.config import ENVIRONMENT_SECTION, load_yaml_section
@@ -119,9 +121,11 @@ def run_benchmark(
 ) -> BenchmarkResult:
     """Evaluate every configured algorithm and write results, tables and charts.
 
-    Every algorithm, and every IDQN training run, plays the same episodes: one per
-    seed from :func:`evaluation.runner.evaluation_seeds`. Trained runs are restored
-    from their checkpoints in evaluation mode, so they act greedily and do not learn.
+    Every algorithm, and every training run, plays the same episodes: one per seed
+    from :func:`evaluation.runner.evaluation_seeds`. Trained runs are restored from
+    their checkpoints in evaluation mode, so they act greedily and do not learn. A
+    run is benchmarked when its family, ``idqn`` or ``ps_dqn``, is among
+    ``config.algorithms``, and reported under the variant it was trained as.
 
     Writes into ``output_dir`` (default ``config.output_dir``):
 
@@ -129,25 +133,34 @@ def run_benchmark(
     - ``runs.csv``: metrics of each algorithm and run;
     - ``summary.csv``: metrics of each algorithm across its runs;
     - ``comparison.png``: a chart comparing the algorithms;
-    - ``learning_curves.png``: training curves of the IDQN runs, if evaluated;
+    - ``learning_curves.png``: training curves of the trained runs, if any;
     - ``config.yaml``: the environment, the benchmark config and the checkpoints used.
     """
     output_dir = Path(output_dir or config.output_dir)
     env = GridWorld(**environment)
     seeds = evaluation_seeds(config.seed, config.num_episodes)
-    run_dirs = find_runs(config.runs) if IDQN in config.algorithms else []
-    checkpoints = {run.name: resolve_checkpoint(run, config.checkpoint) for run in run_dirs}
+    families = [algorithm for algorithm in config.algorithms if algorithm in TRAINED_VARIANTS]
+    checkpoints: dict[str, Path] = {}
+    trained: dict[Path, MultiAgentDQN] = {}
+    for run in find_runs(config.runs) if families else []:
+        checkpoint = resolve_checkpoint(run, config.checkpoint)
+        policy = load_trained_run(run, environment, checkpoint.name, select_device(config.device))
+        if trained_family(policy) not in families:
+            logger.info("Skipping %s: %s is not benchmarked", run.name, trained_family(policy))
+            continue
+        checkpoints[run.name] = checkpoint
+        trained[run] = policy
 
     results: list[EpisodeResult] = []
     run_algorithms: dict[str, str] = {}
     for algorithm in config.algorithms:
-        if algorithm != IDQN:
+        if algorithm in BASELINES:
             policy = make_baseline(algorithm, env.possible_agents)
             results += evaluate(env, policy, seeds, algorithm)
             continue
-        device = select_device(config.device)
-        for run in run_dirs:
-            policy = load_idqn(run, environment, checkpoints[run.name].name, device)
+        for run, policy in trained.items():
+            if trained_family(policy) != algorithm:
+                continue
             run_algorithms[run.name] = trained_algorithm(policy)
             logger.info(
                 "Evaluating %s run %s from %s",
@@ -157,11 +170,11 @@ def run_benchmark(
             )
             results += evaluate(env, policy, seeds, run_algorithms[run.name], run=run.name)
 
-    # Report in the configured order, with IDQN runs grouped by the variant they trained as.
+    # Report in the configured order, with trained runs grouped by their variant.
     order = [
         name
         for algorithm in config.algorithms
-        for name in (TRAINED_ALGORITHMS if algorithm == IDQN else (algorithm,))
+        for name in TRAINED_VARIANTS.get(algorithm, (algorithm,))
     ]
     results.sort(key=lambda result: order.index(result.algorithm))
     episodes = episodes_frame(results)
@@ -181,9 +194,9 @@ def run_benchmark(
         yaml.safe_dump(saved, file, sort_keys=False)
 
     plot_comparison(summary, runs, output_dir / COMPARISON_CHART)
-    if run_dirs:
+    if trained:
         plot_learning_curves(
-            {run.name: pd.read_csv(run / METRICS_FILE) for run in run_dirs},
+            {run.name: pd.read_csv(run / METRICS_FILE) for run in trained},
             output_dir / LEARNING_CURVES_CHART,
             config.learning_curve_window,
             algorithms=run_algorithms,

@@ -5,8 +5,9 @@ evaluation:
   # never uses, and every algorithm and run plays exactly the same episodes.
   seed: 0
 
-  # Any of random, greedy, idqn
-  algorithms: [random, greedy, idqn]
+  # Any of random, greedy, idqn, ps_dqn. idqn and ps_dqn benchmark the matching runs
+  # (trained without or with parameter_sharing), each reported under its variant.
+  algorithms: [random, greedy, idqn, ps_dqn]
 
   # Glob patterns of training run directories (each with config.yaml and checkpoints/),
   # e.g. as written by: scripts/train.py --seed <n>

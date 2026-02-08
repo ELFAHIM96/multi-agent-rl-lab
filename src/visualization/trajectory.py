@@ -160,8 +160,8 @@ def record_episode(
 ) -> Trajectory:
     """Play one episode with ``policy`` and return its trajectory.
 
-    The policy is used as is: pass a trained IDQN in evaluation mode, as returned by
-    :func:`evaluation.policies.load_idqn`, to watch it act greedily without learning.
+    The policy is used as is: pass a trained IDQN or PS-DQN in evaluation mode, as returned by
+    :func:`evaluation.policies.load_trained_run`, to watch it act greedily without learning.
     """
     recorder = _Recorder()
     run_episode(env, policy, seed, on_step=recorder)

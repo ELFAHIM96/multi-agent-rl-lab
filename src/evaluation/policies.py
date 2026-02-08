@@ -1,6 +1,7 @@
-"""Multi-agent policies under evaluation: the baselines and trained IDQN runs."""
+"""Multi-agent policies under evaluation: the baselines and trained IDQN or PS-DQN runs."""
 
 from collections.abc import Mapping, Sequence
+from itertools import product
 from pathlib import Path
 from typing import Protocol
 
@@ -8,43 +9,59 @@ import numpy as np
 import torch
 
 from agents.base_agent import BaseAgent
+from agents.dqn_agent import DQNConfig
 from agents.greedy_agent import GreedyAgent
 from agents.random_agent import RandomAgent
-from algorithms.idqn import IndependentDQN
+from algorithms import MultiAgentDQN, algorithm_key, algorithm_name, make_algorithm
 from environments.grid_world import GridWorld
 from training.config import ExperimentConfig
 from training.trainer import CONFIG_FILE, LATEST, load_checkpoint, resolve_checkpoint
 from utils.seeding import spawn_seeds
 
 BASELINES: dict[str, type[BaseAgent]] = {"random": RandomAgent, "greedy": GreedyAgent}
+# Trained families: each one benchmarks the trained runs of one multi-agent algorithm.
 IDQN = "idqn"
-ALGORITHMS = (*BASELINES, IDQN)
-# Trained runs are reported under the variant they were trained with, keyed by
-# DQNConfig.variant; the label of each is that variant, independent ("I") per agent.
-# Chart colours follow this order, and the palette runs out after the PER Double
-# variant: the last two share the neutral fallback colour.
-TRAINED_VARIANTS = {
-    "DQN": IDQN,
-    "Double DQN": "iddqn",
-    "Dueling DQN": "dueling_idqn",
-    "Dueling Double DQN": "dueling_iddqn",
-    "PER DQN": "per_idqn",
-    "PER Double DQN": "per_iddqn",
-    "PER Dueling DQN": "per_dueling_idqn",
-    "PER Dueling Double DQN": "per_dueling_iddqn",
+PS_DQN = "ps_dqn"
+ALGORITHMS = (*BASELINES, IDQN, PS_DQN)
+
+# Every trained variant, in the order results are reported and colours assigned: each
+# DQN variant's IDQN, PS-DQN and PS-DQN + ID runs side by side.
+_VARIANT_CONFIGS = [
+    DQNConfig(
+        prioritized_replay=prioritized,
+        dueling=dueling,
+        double_dqn=double,
+        parameter_sharing=shared,
+        agent_id_encoding=encoding,
+    )
+    for prioritized, dueling, double, (shared, encoding) in product(
+        (False, True),
+        (False, True),
+        (False, True),
+        ((False, "none"), (True, "none"), (True, "one_hot")),
+    )
+]
+# A run is reported under its variant's key (see algorithms.algorithm_key), within the
+# family of its algorithm.
+TRAINED_VARIANTS: dict[str, tuple[str, ...]] = {
+    family: tuple(
+        algorithm_key(config)
+        for config in _VARIANT_CONFIGS
+        if config.parameter_sharing == (family == PS_DQN)
+    )
+    for family in (IDQN, PS_DQN)
 }
-TRAINED_ALGORITHMS = tuple(TRAINED_VARIANTS.values())
 ALGORITHM_LABELS = {
     "random": "Random",
     "greedy": "Greedy",
-    **{name: variant.replace("DQN", "IDQN") for variant, name in TRAINED_VARIANTS.items()},
+    **{algorithm_key(config): algorithm_name(config) for config in _VARIANT_CONFIGS},
 }
 
 
 class MultiAgentPolicy(Protocol):
     """Anything that picks every agent's action at once from local observations.
 
-    :class:`IndependentPolicy` and :class:`IndependentDQN` both satisfy it.
+    :class:`IndependentPolicy` and every :class:`algorithms.MultiAgentDQN` satisfy it.
     """
 
     def act(self, observations: Mapping[str, np.ndarray]) -> dict[str, int]:
@@ -87,17 +104,18 @@ def make_baseline(name: str, agents: Sequence[str]) -> IndependentPolicy:
     return IndependentPolicy({agent: BASELINES[name]() for agent in agents})
 
 
-def load_idqn(
+def load_trained_run(
     run_dir: str | Path,
     environment: Mapping[str, object],
     checkpoint: str = LATEST,
     device: torch.device | str = "cpu",
-) -> IndependentDQN:
-    """Restore a trained IDQN run, ready to evaluate.
+) -> MultiAgentDQN:
+    """Restore a trained IDQN or PS-DQN run, ready to evaluate.
 
-    The networks are rebuilt from the run's saved ``config.yaml`` and loaded from its
-    checkpoint. The result is in evaluation mode, so it acts greedily: there is no
-    exploration, and nothing here stores transitions or runs learning updates.
+    The algorithm and its networks are rebuilt from the run's saved ``config.yaml``
+    and loaded from its checkpoint. The result is in evaluation mode, so it acts
+    greedily: there is no exploration, and nothing here stores transitions or runs
+    learning updates.
 
     Args:
         run_dir: Output directory of a :class:`training.Trainer` run.
@@ -114,13 +132,18 @@ def load_idqn(
             f"not the evaluation environment {dict(environment)}"
         )
 
-    algorithm = IndependentDQN.from_env(
+    algorithm = make_algorithm(
         GridWorld(**run_config.environment), run_config.agent, seed=0, device=device
     )
     load_checkpoint(resolve_checkpoint(run_dir, checkpoint), algorithm, device=device)
     return algorithm.eval()
 
 
-def trained_algorithm(policy: IndependentDQN) -> str:
-    """Return the variant a run was trained as, such as ``"idqn"`` or ``"dueling_iddqn"``."""
-    return TRAINED_VARIANTS[policy[policy.agents[0]].config.variant]
+def trained_algorithm(policy: MultiAgentDQN) -> str:
+    """Return the variant a run was trained as, such as ``"iddqn"`` or ``"ps_dqn_id"``."""
+    return algorithm_key(policy[policy.agents[0]].config)
+
+
+def trained_family(policy: MultiAgentDQN) -> str:
+    """Return ``"ps_dqn"`` for a run trained with parameter sharing, otherwise ``"idqn"``."""
+    return PS_DQN if policy[policy.agents[0]].config.parameter_sharing else IDQN

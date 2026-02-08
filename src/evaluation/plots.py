@@ -2,10 +2,12 @@
 
 Charts are drawn on a standalone :class:`~matplotlib.figure.Figure`, so they need no
 display and leave pyplot's global state alone. Each algorithm keeps one colour in
-every chart; values are labelled directly, so colour never carries meaning alone.
+every chart of a benchmark; values are labelled directly, so colour never carries
+meaning alone.
 """
 
-from collections.abc import Mapping
+import textwrap
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 import numpy as np
@@ -14,13 +16,13 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.ticker import PercentFormatter
 
-from evaluation.policies import ALGORITHM_LABELS, IDQN
+from evaluation.policies import ALGORITHM_LABELS, BASELINES, IDQN
 from utils.style import BASELINE, CATEGORICAL_COLORS, GRIDLINE, INK, SECONDARY_INK, SURFACE
 
-# Colours follow the algorithm, not its position in a chart.
-ALGORITHM_COLORS = dict(zip(ALGORITHM_LABELS, CATEGORICAL_COLORS, strict=False))
 FALLBACK_COLOR = SECONDARY_INK
 BAR_WIDTH = 0.6
+# Characters per line of an algorithm's name under its bar; longer words stay whole.
+TICK_LABEL_WIDTH = 6
 # Run dots sit just right of their bar, clear of the mean label above the bar.
 RUN_DOT_OFFSET = BAR_WIDTH / 2 + 0.08
 
@@ -37,6 +39,36 @@ LEARNING_CURVE_PANELS = (
     ("success", "Success rate"),
     ("episode_length", "Episode length (steps)"),
 )
+
+
+def _canonical_order(name: str) -> tuple[int, str]:
+    """Sort key: known algorithms in ``ALGORITHM_LABELS`` order, then others by name."""
+    known = list(ALGORITHM_LABELS)
+    return (known.index(name) if name in known else len(known), name)
+
+
+def algorithm_colors(names: Iterable[str]) -> dict[str, str]:
+    """Colour of each algorithm in ``names``, consistent across a benchmark's charts.
+
+    The baselines always take the first palette slots. The trained variants among
+    ``names`` take the next ones in their fixed order, so charts of the same variants
+    colour them alike; there are more possible variants than colours, so they cannot
+    each keep one colour everywhere. Variants beyond the palette get the fallback.
+    """
+    colors = dict(zip(BASELINES, CATEGORICAL_COLORS, strict=False))
+    trained = sorted({name for name in names if name not in BASELINES}, key=_canonical_order)
+    colors.update(zip(trained, CATEGORICAL_COLORS[len(BASELINES) :], strict=False))
+    return {name: colors.get(name, FALLBACK_COLOR) for name in names}
+
+
+def _tick_label(name: str) -> str:
+    """An algorithm's label wrapped to fit under its bar, such as ``"PS-DQN\n+ ID"``."""
+    return textwrap.fill(
+        ALGORITHM_LABELS.get(name, name),
+        TICK_LABEL_WIDTH,
+        break_long_words=False,
+        break_on_hyphens=False,
+    )
 
 
 def _style(axes: Axes) -> None:
@@ -61,7 +93,7 @@ def plot_comparison(summary: pd.DataFrame, runs: pd.DataFrame, path: str | Path)
     """
     names = list(summary["algorithm"])
     positions = np.arange(len(names))
-    colors = [ALGORITHM_COLORS.get(name, FALLBACK_COLOR) for name in names]
+    colors = list(algorithm_colors(names).values())
     episodes = int(summary["episodes"].iloc[0] / summary["runs"].iloc[0])
 
     figure = Figure(figsize=(3 * len(COMPARISON_PANELS), 3.6), layout="constrained")
@@ -100,7 +132,7 @@ def plot_comparison(summary: pd.DataFrame, runs: pd.DataFrame, path: str | Path)
 
         axes.set_title(title, loc="left", color=INK, fontsize=10)
         # Multi-word labels wrap, so neighbouring labels never run into each other.
-        labels = [ALGORITHM_LABELS.get(name, name).replace(" ", "\n") for name in names]
+        labels = [_tick_label(name) for name in names]
         axes.set_xticks(positions, labels)
         axes.set_ylim(0, max(float(np.nanmax(tops)), 1e-9) * 1.18)
         if column == "success_rate":
@@ -135,21 +167,16 @@ def plot_learning_curves(
     groups: dict[str, list[str]] = {}
     for run in training_metrics:
         groups.setdefault((algorithms or {}).get(run, IDQN), []).append(run)
-    # Known algorithms in their fixed order, so curves and legend never reorder.
-    known = list(ALGORITHM_COLORS)
-    groups = dict(
-        sorted(
-            groups.items(),
-            key=lambda item: known.index(item[0]) if item[0] in known else len(known),
-        )
-    )
+    # Algorithms in their fixed order, so curves and legend never reorder.
+    groups = dict(sorted(groups.items(), key=lambda item: _canonical_order(item[0])))
+    colors = algorithm_colors(groups)
 
     figure = Figure(figsize=(7.5, 7.5), layout="constrained")
     panels = figure.subplots(len(LEARNING_CURVE_PANELS), 1, sharex=True)
     for axes, (column, title) in zip(panels, LEARNING_CURVE_PANELS, strict=True):
         _style(axes)
         for algorithm, runs in groups.items():
-            color = ALGORITHM_COLORS.get(algorithm, FALLBACK_COLOR)
+            color = colors[algorithm]
             curves = pd.DataFrame(
                 {
                     run: training_metrics[run]

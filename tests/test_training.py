@@ -12,7 +12,7 @@ import torch
 import yaml
 
 from agents.dqn_agent import DQNConfig
-from algorithms.idqn import IndependentDQN
+from algorithms import IndependentDQN, ParameterSharingDQN
 from environments.grid_world import GridWorld
 from training.config import ExperimentConfig, TrainingConfig, load_yaml_section
 from training.metrics import CSVMetricsWriter, EpisodeMetrics, metric_columns
@@ -318,15 +318,25 @@ def test_train_writes_config_metrics_and_restorable_checkpoint(tmp_path, caplog)
 
 
 @pytest.mark.parametrize(
-    ("overrides", "variant"),
+    ("overrides", "algorithm", "algorithm_type"),
     [
-        ({"double_dqn": True}, "Double DQN"),
-        ({"dueling": True, "double_dqn": True, "stream_hidden_sizes": (8,)}, "Dueling Double DQN"),
-        ({"prioritized_replay": True, "priority_alpha": 0.5}, "PER DQN"),
+        ({"double_dqn": True}, "Double IDQN", IndependentDQN),
+        (
+            {"dueling": True, "double_dqn": True, "stream_hidden_sizes": (8,)},
+            "Dueling Double IDQN",
+            IndependentDQN,
+        ),
+        ({"prioritized_replay": True, "priority_alpha": 0.5}, "PER IDQN", IndependentDQN),
+        ({"parameter_sharing": True}, "PS-DQN", ParameterSharingDQN),
+        (
+            {"parameter_sharing": True, "agent_id_encoding": "one_hot", "dueling": True},
+            "Dueling PS-DQN + ID",
+            ParameterSharingDQN,
+        ),
     ],
 )
-def test_dqn_variants_run_through_the_training_pipeline_from_yaml(
-    tmp_path, caplog, overrides, variant
+def test_algorithms_run_through_the_training_pipeline_from_yaml(
+    tmp_path, caplog, overrides, algorithm, algorithm_type
 ):
     path = tmp_path / "experiment.yaml"
     agent = replace(AGENT_CONFIG, **overrides)
@@ -339,8 +349,11 @@ def test_dqn_variants_run_through_the_training_pipeline_from_yaml(
         history = trainer.train()
 
     assert loaded.agent == agent
+    assert type(trainer.algorithm) is algorithm_type
     assert all(trainer.algorithm[name].config == agent for name in trainer.algorithm.agents)
-    assert f" {variant} agents" in caplog.text
+    assert f"Training 2 agents with {algorithm} (" in caplog.text
+    assert f"Trained 3 episodes in {trainer.training_time_s:.1f} s" in caplog.text
+    assert trainer.training_time_s > 0
     assert math.isfinite(history[-1].loss)
     saved = yaml.safe_load((tmp_path / "run" / "config.yaml").read_text())
     assert DQNConfig(**saved["dqn"]) == agent

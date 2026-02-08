@@ -11,21 +11,30 @@ import torch
 import yaml
 
 from agents.dqn_agent import DQNConfig
+from algorithms import ParameterSharingDQN
 from environments.grid_world import GridWorld
 from evaluation.benchmark import BenchmarkConfig, find_runs, run_benchmark
 from evaluation.metrics import episodes_frame, summarize_algorithms, summarize_runs
-from evaluation.plots import plot_comparison, plot_learning_curves
+from evaluation.plots import (
+    FALLBACK_COLOR,
+    algorithm_colors,
+    plot_comparison,
+    plot_learning_curves,
+)
 from evaluation.policies import (
+    ALGORITHM_LABELS,
     IndependentPolicy,
-    load_idqn,
+    load_trained_run,
     make_baseline,
     trained_algorithm,
+    trained_family,
 )
 from evaluation.runner import EpisodeResult, evaluate, evaluation_seeds, run_episode
 from models import DuelingQNetwork
 from training.config import ExperimentConfig, TrainingConfig
 from training.trainer import Trainer, latest_checkpoint, resolve_checkpoint
 from utils.seeding import TRAINING_SEED_BOUND
+from utils.style import CATEGORICAL_COLORS
 
 ROOT = Path(__file__).parents[1]
 ENVIRONMENT = {"grid_size": 3, "num_agents": 2, "max_cycles": 15}
@@ -59,13 +68,17 @@ def trained_runs(tmp_path_factory) -> dict[str, Trainer]:
     return trainers
 
 
-# The other DQN variants, keyed by the variant name each run should be reported under.
+# The other trained variants, keyed by the variant name each run should be reported
+# under, in the order the benchmark reports them: the IDQN family, then PS-DQN.
 VARIANT_CONFIGS = {
     "iddqn": {"double_dqn": True},
     "dueling_idqn": {"dueling": True, "stream_hidden_sizes": (8,)},
     "dueling_iddqn": {"dueling": True, "double_dqn": True},
     "per_iddqn": {"prioritized_replay": True, "double_dqn": True},
+    "ps_dqn": {"parameter_sharing": True},
+    "ps_ddqn_id": {"parameter_sharing": True, "double_dqn": True, "agent_id_encoding": "one_hot"},
 }
+PS_VARIANTS = ["ps_dqn", "ps_ddqn_id"]
 
 
 @pytest.fixture(scope="module")
@@ -310,10 +323,10 @@ def test_latest_checkpoint_uses_the_highest_episode_number(tmp_path):
         latest_checkpoint(tmp_path / "missing")
 
 
-def test_load_idqn_restores_the_trained_weights_in_evaluation_mode(trained_runs):
+def test_load_trained_run_restores_the_trained_weights_in_evaluation_mode(trained_runs):
     trainer = trained_runs["seed_0"]
 
-    policy = load_idqn(trainer.output_dir, ENVIRONMENT)
+    policy = load_trained_run(trainer.output_dir, ENVIRONMENT)
 
     for agent in trainer.algorithm.agents:
         assert not policy[agent].training
@@ -325,29 +338,43 @@ def test_load_idqn_restores_the_trained_weights_in_evaluation_mode(trained_runs)
             assert torch.equal(loaded, trained)
 
 
-def test_load_idqn_can_pick_an_earlier_checkpoint(trained_runs):
+def test_load_trained_run_can_pick_an_earlier_checkpoint(trained_runs):
     run_dir = trained_runs["seed_0"].output_dir
 
-    earlier = load_idqn(run_dir, ENVIRONMENT, checkpoint="episode_000002.pt")
-    latest = load_idqn(run_dir, ENVIRONMENT)
+    earlier = load_trained_run(run_dir, ENVIRONMENT, checkpoint="episode_000002.pt")
+    latest = load_trained_run(run_dir, ENVIRONMENT)
 
     assert earlier["agent_0"].num_updates < latest["agent_0"].num_updates
 
 
 def test_trained_runs_are_named_after_their_dqn_variant(trained_runs, variant_runs):
-    standard = load_idqn(trained_runs["seed_0"].output_dir, ENVIRONMENT)
+    standard = load_trained_run(trained_runs["seed_0"].output_dir, ENVIRONMENT)
 
     assert trained_algorithm(standard) == "idqn"
     for variant, run_dir in variant_runs.items():
-        policy = load_idqn(run_dir, ENVIRONMENT)
+        policy = load_trained_run(run_dir, ENVIRONMENT)
         assert trained_algorithm(policy) == variant
+
+
+def test_parameter_sharing_runs_restore_one_shared_learner(variant_runs):
+    run_dir = variant_runs["ps_ddqn_id"]
+    checkpoint = torch.load(latest_checkpoint(run_dir), weights_only=True)
+
+    policy = load_trained_run(run_dir, ENVIRONMENT)
+
+    assert isinstance(policy, ParameterSharingDQN)
+    assert trained_family(policy) == "ps_dqn"
+    assert not policy.learner.training
+    assert policy.learner.online_network.observation_dim == 4 + ENVIRONMENT["num_agents"]
+    for name, weights in policy.learner.online_network.state_dict().items():
+        assert torch.equal(weights, checkpoint["agents"]["shared"]["online_network"][name])
 
 
 def test_dueling_runs_restore_their_dueling_networks(variant_runs):
     run_dir = variant_runs["dueling_idqn"]
     saved = yaml.safe_load((run_dir / "config.yaml").read_text())["dqn"]
 
-    policy = load_idqn(run_dir, ENVIRONMENT)
+    policy = load_trained_run(run_dir, ENVIRONMENT)
 
     assert (saved["dueling"], saved["stream_hidden_sizes"]) == (True, [8])
     for agent in policy.agents:
@@ -356,13 +383,13 @@ def test_dueling_runs_restore_their_dueling_networks(variant_runs):
         assert network.stream_hidden_sizes == (8,)
 
 
-def test_load_idqn_rejects_a_different_environment(trained_runs):
+def test_load_trained_run_rejects_a_different_environment(trained_runs):
     with pytest.raises(ValueError, match="was trained on"):
-        load_idqn(trained_runs["seed_0"].output_dir, {**ENVIRONMENT, "grid_size": 4})
+        load_trained_run(trained_runs["seed_0"].output_dir, {**ENVIRONMENT, "grid_size": 4})
 
 
 def test_trained_policy_acts_greedily_and_never_learns(trained_runs):
-    policy = load_idqn(trained_runs["seed_0"].output_dir, ENVIRONMENT)
+    policy = load_trained_run(trained_runs["seed_0"].output_dir, ENVIRONMENT)
     env = GridWorld(**ENVIRONMENT)
     seeds = evaluation_seeds(seed=0, num_episodes=5)
     before = {
@@ -398,7 +425,7 @@ def test_trained_policy_acts_greedily_and_never_learns(trained_runs):
 
 
 def test_trained_policy_evaluates_on_device(trained_runs, device):
-    policy = load_idqn(trained_runs["seed_0"].output_dir, ENVIRONMENT, device=device)
+    policy = load_trained_run(trained_runs["seed_0"].output_dir, ENVIRONMENT, device=device)
     env = GridWorld(**ENVIRONMENT)
 
     results = evaluate(env, policy, evaluation_seeds(seed=0, num_episodes=2), "idqn")
@@ -428,6 +455,26 @@ def test_charts_are_written_as_png(tmp_path, episodes, trained_runs):
         assert path.read_bytes().startswith(PNG_SIGNATURE)
 
 
+def test_colours_follow_each_algorithm_across_a_benchmarks_charts():
+    comparison = algorithm_colors(["random", "greedy", "ps_dqn", "idqn"])
+    curves = algorithm_colors(["ps_dqn", "idqn"])
+
+    assert comparison["random"] == CATEGORICAL_COLORS[0]
+    assert comparison["greedy"] == CATEGORICAL_COLORS[1]
+    # Trained variants take the next slots in their fixed order, IDQN before PS-DQN.
+    assert (comparison["idqn"], comparison["ps_dqn"]) == CATEGORICAL_COLORS[2:4]
+    assert curves == {name: comparison[name] for name in curves}
+
+
+def test_colours_beyond_the_palette_fall_back_to_neutral():
+    variants = list(ALGORITHM_LABELS)[2:12]
+
+    colors = algorithm_colors(variants)
+
+    assert len(set(colors[name] for name in variants[:6])) == 6
+    assert {colors[name] for name in variants[6:]} == {FALLBACK_COLOR}
+
+
 def test_learning_curves_reject_bad_arguments(tmp_path):
     with pytest.raises(ValueError, match="at least one run"):
         plot_learning_curves({}, tmp_path / "curves.png")
@@ -441,7 +488,7 @@ def test_learning_curves_reject_bad_arguments(tmp_path):
 def test_repository_evaluation_config_loads():
     config = BenchmarkConfig.from_yaml(ROOT / "configs" / "evaluation.yaml")
 
-    assert config.algorithms == ("random", "greedy", "idqn")
+    assert config.algorithms == ("random", "greedy", "idqn", "ps_dqn")
     assert config.num_episodes > 0
 
 
@@ -544,6 +591,30 @@ def test_benchmark_compares_every_dqn_variant(tmp_path, trained_runs, variant_ru
     assert seeds["dueling_iddqn_seed_0"] == seeds["seed_0"] == expected_seeds
     for chart in ("comparison.png", "learning_curves.png"):
         assert (tmp_path / chart).read_bytes().startswith(PNG_SIGNATURE)
+
+
+@pytest.mark.parametrize(
+    ("algorithms", "expected"),
+    [
+        (
+            ("random", "idqn"),
+            ["random", "idqn", *[v for v in VARIANT_CONFIGS if v not in PS_VARIANTS]],
+        ),
+        (("ps_dqn", "greedy"), [*PS_VARIANTS, "greedy"]),
+    ],
+)
+def test_benchmark_evaluates_only_runs_of_the_requested_families(
+    tmp_path, trained_runs, variant_runs, algorithms, expected
+):
+    config = BenchmarkConfig(
+        num_episodes=2,
+        algorithms=algorithms,
+        runs=(*map(str, variant_runs.values()), run_pattern(trained_runs)),
+    )
+
+    result = run_benchmark(ENVIRONMENT, config, output_dir=tmp_path)
+
+    assert list(result.summary["algorithm"]) == expected
 
 
 def test_learning_curves_group_runs_by_algorithm(tmp_path, trained_runs, variant_runs):

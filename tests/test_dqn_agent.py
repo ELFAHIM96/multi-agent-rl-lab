@@ -89,6 +89,8 @@ def test_config_file_loads_with_expected_values():
     assert (config.priority_alpha, config.priority_beta) == (0.6, 0.4)
     assert config.priority_beta_annealing_steps == 10_000
     assert config.priority_epsilon == 1e-6
+    assert config.parameter_sharing is False
+    assert config.agent_id_encoding == "none"
 
 
 def test_config_file_keeps_defaults_for_missing_keys_and_rejects_unknown_keys(tmp_path):
@@ -118,6 +120,9 @@ def test_config_file_keeps_defaults_for_missing_keys_and_rejects_unknown_keys(tm
         ({"dueling": 1}, "dueling"),
         ({"stream_hidden_sizes": (8,)}, "stream_hidden_sizes needs dueling"),
         ({"prioritized_replay": "true"}, "prioritized_replay"),
+        ({"parameter_sharing": 1}, "parameter_sharing"),
+        ({"parameter_sharing": True, "agent_id_encoding": "index"}, "agent_id_encoding must be"),
+        ({"agent_id_encoding": "one_hot"}, "agent_id_encoding needs parameter_sharing"),
     ],
 )
 def test_config_rejects_invalid_values(overrides, message):
@@ -268,6 +273,24 @@ def test_zero_epsilon_selects_highest_q_value():
     set_constant_q_values(agent.online_network, [0.0, 2.0, 1.0])
 
     assert agent.act(np.zeros(OBSERVATION_DIM)) == 1
+
+
+def test_batched_greedy_actions_match_single_greedy_actions():
+    agent = make_agent().eval()
+    observations = np.arange(6 * OBSERVATION_DIM, dtype=np.int32).reshape(6, OBSERVATION_DIM)
+
+    actions = agent.act_batch(observations)
+
+    assert actions.dtype == np.int64
+    assert actions.tolist() == [agent.greedy_action(row) for row in observations]
+
+
+def test_batched_actions_explore_each_row_independently():
+    agent = make_agent(epsilon_start=1.0, epsilon_end=1.0)
+
+    actions = agent.act_batch(np.zeros((200, OBSERVATION_DIM), dtype=np.int32))
+
+    assert set(actions.tolist()) == set(range(NUM_ACTIONS))
 
 
 def test_evaluation_mode_is_greedy_and_training_mode_explores():

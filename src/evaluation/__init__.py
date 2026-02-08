@@ -11,7 +11,7 @@ from evaluation.metrics import episodes_frame, summarize_algorithms, summarize_r
 from evaluation.policies import (
     IndependentPolicy,
     MultiAgentPolicy,
-    load_idqn,
+    load_trained_run,
     make_baseline,
 )
 from evaluation.runner import EpisodeResult, evaluate, evaluation_seeds, run_episode
@@ -27,7 +27,7 @@ __all__ = [
     "evaluation_seeds",
     "find_runs",
     "load_benchmark_config",
-    "load_idqn",
+    "load_trained_run",
     "make_baseline",
     "run_benchmark",
     "run_episode",

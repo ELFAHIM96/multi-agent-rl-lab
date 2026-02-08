@@ -13,7 +13,7 @@ from PIL import Image
 
 from agents.dqn_agent import DQNConfig
 from environments.grid_world import GridWorld
-from evaluation.policies import load_idqn, make_baseline
+from evaluation.policies import load_trained_run, make_baseline
 from evaluation.runner import evaluation_seeds, run_episode
 from training.config import ExperimentConfig, TrainingConfig
 from training.trainer import Trainer
@@ -146,7 +146,7 @@ def test_record_episodes_numbers_episodes_and_uses_each_seed():
 
 
 def test_trained_checkpoint_is_recorded_greedily_without_learning(trained_run):
-    policy = load_idqn(trained_run, ENVIRONMENT)
+    policy = load_trained_run(trained_run, ENVIRONMENT)
     steps = {agent: policy[agent].num_steps for agent in policy.agents}
 
     trajectory = record_episode(GridWorld(**ENVIRONMENT), policy, SEED, "idqn")
@@ -379,9 +379,20 @@ def test_script_animates_a_trained_checkpoint(
     assert gif.exists()
 
 
+def test_script_rejects_a_run_of_another_family(environment_config, trained_run, visualize_script):
+    with pytest.raises(SystemExit, match="is a idqn run, not ps_dqn"):
+        visualize_script.main(
+            ["ps_dqn", "--run", str(trained_run), "--environment-config", str(environment_config)]
+        )
+
+
 @pytest.mark.parametrize(
     ("args", "message"),
-    [(["idqn"], "--run is required"), (["greedy", "--no-gif"], "nothing to do")],
+    [
+        (["idqn"], "--run is required"),
+        (["ps_dqn"], "--run is required"),
+        (["greedy", "--no-gif"], "nothing to do"),
+    ],
 )
 def test_script_rejects_incomplete_requests(visualize_script, capsys, args, message):
     with pytest.raises(SystemExit) as exit_info:

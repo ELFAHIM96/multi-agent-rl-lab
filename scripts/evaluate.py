@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Benchmark Random, Greedy and trained IDQN agents on the same evaluation episodes.
+"""Benchmark Random, Greedy and trained IDQN and PS-DQN agents on the same evaluation episodes.
 
 Examples::
 

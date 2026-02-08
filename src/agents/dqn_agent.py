@@ -17,10 +17,19 @@ from utils.prioritized_replay_buffer import PrioritizedReplayBuffer
 from utils.replay_buffer import ReplayBatch, ReplayBuffer, SeedLike
 from utils.schedules import linear_schedule
 
+# How a parameter-sharing algorithm tells agents apart: not at all, or by appending a
+# one-hot agent index to each observation.
+AGENT_ID_ENCODINGS = ("none", "one_hot")
+
 
 @dataclass(frozen=True)
 class DQNConfig:
-    """Hyperparameters of :class:`DQNAgent`; see ``configs/dqn.yaml``."""
+    """Hyperparameters of :class:`DQNAgent`; see ``configs/dqn.yaml``.
+
+    ``parameter_sharing`` and ``agent_id_encoding`` do not change a single learner:
+    they choose how a multi-agent algorithm organises its learners (see
+    :func:`algorithms.make_algorithm`).
+    """
 
     hidden_sizes: tuple[int, ...] = (64, 64)
     learning_rate: float = 1e-3
@@ -42,6 +51,8 @@ class DQNConfig:
     priority_beta: float = 0.4
     priority_beta_annealing_steps: int = 10_000
     priority_epsilon: float = 1e-6
+    parameter_sharing: bool = False
+    agent_id_encoding: str = "none"
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "hidden_sizes", tuple(self.hidden_sizes))
@@ -63,6 +74,13 @@ class DQNConfig:
             "stream_hidden_sizes needs dueling: true": self.dueling or not self.stream_hidden_sizes,
             # The priority_* values are checked by PrioritizedReplayBuffer when it is built.
             "prioritized_replay must be true or false": isinstance(self.prioritized_replay, bool),
+            "parameter_sharing must be true or false": isinstance(self.parameter_sharing, bool),
+            f"agent_id_encoding must be one of {list(AGENT_ID_ENCODINGS)}": (
+                self.agent_id_encoding in AGENT_ID_ENCODINGS
+            ),
+            "agent_id_encoding needs parameter_sharing: true": (
+                self.parameter_sharing or self.agent_id_encoding == "none"
+            ),
         }
         for message, valid in checks.items():
             if not valid:
@@ -196,6 +214,21 @@ class DQNAgent(BaseAgent):
         if self.training and self._rng.random() < self.epsilon:
             return int(self._rng.integers(self.num_actions))
         return self.greedy_action(observation)
+
+    def act_batch(self, observations: np.ndarray) -> np.ndarray:
+        """Choose an action for each row of ``observations`` with one forward pass.
+
+        Each row explores independently with probability ``epsilon`` in training mode;
+        in evaluation mode every action is greedy. Returns an ``int64`` array.
+        """
+        with torch.no_grad():
+            q_values = self.online_network(torch.as_tensor(observations, device=self.device))
+        actions = q_values.argmax(dim=1).cpu().numpy()
+        if self.training:
+            explore = self._rng.random(len(actions)) < self.epsilon
+            random_actions = self._rng.integers(self.num_actions, size=len(actions))
+            actions = np.where(explore, random_actions, actions)
+        return actions
 
     def greedy_action(self, observation: np.ndarray) -> int:
         """Return the action with the highest Q-value under the online network."""
