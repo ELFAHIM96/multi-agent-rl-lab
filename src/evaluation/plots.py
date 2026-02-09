@@ -16,7 +16,8 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 from matplotlib.ticker import PercentFormatter
 
-from evaluation.policies import ALGORITHM_LABELS, BASELINES, IDQN
+from algorithms import IDQN
+from evaluation.policies import ALGORITHM_LABELS, BASELINES
 from utils.style import BASELINE, CATEGORICAL_COLORS, GRIDLINE, INK, SECONDARY_INK, SURFACE
 
 FALLBACK_COLOR = SECONDARY_INK
@@ -41,10 +42,12 @@ LEARNING_CURVE_PANELS = (
 )
 
 
+_RANK = {name: index for index, name in enumerate(ALGORITHM_LABELS)}
+
+
 def _canonical_order(name: str) -> tuple[int, str]:
     """Sort key: known algorithms in ``ALGORITHM_LABELS`` order, then others by name."""
-    known = list(ALGORITHM_LABELS)
-    return (known.index(name) if name in known else len(known), name)
+    return (_RANK.get(name, len(_RANK)), name)
 
 
 def algorithm_colors(names: Iterable[str]) -> dict[str, str]:

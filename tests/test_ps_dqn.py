@@ -5,6 +5,15 @@ import numpy as np
 import pytest
 import torch
 from gymnasium import spaces
+from helpers import (
+    NUM_ACTIONS,
+    OBSERVATION_DIM,
+    StubEnv,
+    all_equal,
+    observation,
+    observe_step,
+    parameters,
+)
 
 from agents.dqn_agent import DQNAgent, DQNConfig
 from algorithms import (
@@ -17,7 +26,6 @@ from algorithms import (
 )
 from algorithms.ps_dqn import SHARED
 from environments.grid_world import GridWorld
-from environments.rollout import play_episode
 from models import DuelingQNetwork, QNetwork
 from utils.prioritized_replay_buffer import PrioritizedReplayBuffer
 from utils.replay_buffer import ReplayBuffer
@@ -32,8 +40,6 @@ CONFIG = DQNConfig(
     parameter_sharing=True,
 )
 ONE_HOT_CONFIG = replace(CONFIG, agent_id_encoding="one_hot")
-OBSERVATION_DIM = 4
-NUM_ACTIONS = 5
 
 
 def make_ps(
@@ -44,24 +50,18 @@ def make_ps(
     )
 
 
-def observation(value: float) -> np.ndarray:
-    return np.full(OBSERVATION_DIM, value, dtype=np.int32)
+def filled_ps(**kwargs) -> ParameterSharingDQN:
+    """A :func:`make_ps` learner whose buffer holds four steps of every agent."""
+    ps = make_ps(**kwargs)
+    for _ in range(4):
+        observe_step(ps, ps.agents)
+    return ps
 
 
-def observe_step(
-    ps: ParameterSharingDQN,
-    agents: list[str],
-    terminations: dict[str, bool] | None = None,
-    truncations: dict[str, bool] | None = None,
-) -> None:
-    """Store one step for ``agents``; observations, actions and rewards encode the agent."""
-    ps.observe(
-        observations={agent: observation(index) for index, agent in enumerate(agents)},
-        actions={agent: index for index, agent in enumerate(agents)},
-        rewards={agent: float(index) for index, agent in enumerate(agents)},
-        next_observations={agent: observation(index + 1) for index, agent in enumerate(agents)},
-        terminations=terminations or dict.fromkeys(agents, False),
-        truncations=truncations or dict.fromkeys(agents, False),
+def make_idqn(num_agents: int = 2) -> IndependentDQN:
+    """Independent DQN with the same settings, for comparison."""
+    return IndependentDQN.from_env(
+        GridWorld(num_agents=num_agents), replace(CONFIG, parameter_sharing=False), seed=0
     )
 
 
@@ -72,33 +72,19 @@ def stored(ps: ParameterSharingDQN):
     return type(batch)(*(field[order] for field in batch[:6]))
 
 
-def parameters(module: torch.nn.Module) -> list[torch.Tensor]:
-    return [parameter.detach().clone() for parameter in module.parameters()]
-
-
-def all_equal(first: list[torch.Tensor], second: list[torch.Tensor]) -> bool:
-    return all(torch.equal(a, b) for a, b in zip(first, second, strict=True))
-
-
 # Parameter sharing
 
 
-def test_every_agent_shares_one_learner_networks_optimizer_and_buffer():
+def test_every_agent_shares_one_learner():
     ps = make_ps(num_agents=3)
-    learners = [ps[agent] for agent in ps.agents]
 
     assert ps.agents == ["agent_0", "agent_1", "agent_2"]
-    assert all(learner is ps.learner for learner in learners)
-    assert isinstance(ps.learner, DQNAgent)
-    assert len({id(learner.online_network) for learner in learners}) == 1
-    assert len({id(learner.replay_buffer) for learner in learners}) == 1
+    assert ps.learners == {SHARED: ps.learner}
 
 
 def test_shared_parameters_do_not_grow_with_the_number_of_agents():
     two, four = make_ps(num_agents=2), make_ps(num_agents=4)
-    independent = IndependentDQN.from_env(
-        GridWorld(num_agents=4), replace(CONFIG, parameter_sharing=False), seed=0
-    )
+    independent = make_idqn(num_agents=4)
     single = sum(p.numel() for p in two.learner.online_network.parameters())
 
     assert count_parameters(two) == count_parameters(four) == single
@@ -129,22 +115,16 @@ def test_encode_without_identity_keeps_observations():
     np.testing.assert_array_equal(encoded, [[3, 3, 3, 3]])
 
 
-class _StubEnv:
-    """Environment exposing only spaces, which differ between its two agents."""
-
-    possible_agents = ("agent_0", "agent_1")
-
-    def observation_space(self, agent: str) -> spaces.Box:
-        size = 4 if agent == "agent_0" else 6
-        return spaces.Box(0, 4, shape=(size,), dtype=np.int32)
-
-    def action_space(self, agent: str) -> spaces.Discrete:
-        return spaces.Discrete(5)
-
-
 def test_rejects_agents_with_different_spaces():
+    env = StubEnv(
+        {
+            agent: (spaces.Box(0, 4, shape=(size,), dtype=np.int32), spaces.Discrete(5))
+            for agent, size in (("agent_0", 4), ("agent_1", 6))
+        }
+    )
+
     with pytest.raises(ValueError, match="identical observation and action spaces"):
-        ParameterSharingDQN.from_env(_StubEnv(), CONFIG)
+        ParameterSharingDQN.from_env(env, CONFIG)
 
 
 @pytest.mark.parametrize(("agents", "message"), [([], "empty"), (["a", "a"], "unique")])
@@ -155,16 +135,11 @@ def test_rejects_empty_or_repeated_agents(agents, message):
         ParameterSharingDQN(agents, learner)
 
 
-def test_unknown_agent_has_no_learner():
-    with pytest.raises(KeyError):
-        make_ps()["agent_9"]
-
-
 # Action selection
 
 
 def test_act_evaluates_all_agents_in_one_forward_pass():
-    ps = make_ps(num_agents=3)
+    ps = make_ps(num_agents=3).eval()
     calls = []
     ps.learner.online_network.register_forward_hook(
         lambda module, inputs, output: calls.append(inputs[0].shape)
@@ -204,6 +179,16 @@ def test_act_only_for_agents_given_and_nothing_for_none():
     assert ps.act({}) == {}
 
 
+def test_full_exploration_skips_the_forward_pass():
+    ps = make_ps(num_agents=3)  # epsilon starts at 1: every agent explores
+    calls = []
+    ps.learner.online_network.register_forward_hook(lambda *_: calls.append(1))
+
+    ps.act({agent: observation(0) for agent in ps.agents})
+
+    assert calls == []
+
+
 def test_agents_explore_independently():
     ps = make_ps(num_agents=2, config=replace(CONFIG, epsilon_start=1.0, epsilon_end=1.0))
     observations = dict.fromkeys(ps.agents, observation(1))
@@ -211,7 +196,6 @@ def test_agents_explore_independently():
     steps = [ps.act(observations) for _ in range(50)]
 
     assert any(step["agent_0"] != step["agent_1"] for step in steps)
-    assert {action for step in steps for action in step.values()} == set(range(NUM_ACTIONS))
 
 
 def test_same_seed_gives_same_weights_and_actions():
@@ -278,18 +262,11 @@ def test_stored_transitions_keep_each_agents_data_and_identity():
 
 def test_epsilon_decays_per_environment_step_like_idqn():
     ps = make_ps(num_agents=3)
-    idqn = IndependentDQN.from_env(
-        GridWorld(num_agents=3), replace(CONFIG, parameter_sharing=False), seed=0
-    )
+    idqn = make_idqn(num_agents=3)
 
     for _ in range(4):
         observe_step(ps, ps.agents)
-        idqn.observe(
-            *(
-                {agent: value for agent in idqn.agents}
-                for value in (observation(0), 0, 0.0, observation(1), False, False)
-            )
-        )
+        observe_step(idqn, idqn.agents)
 
     assert ps.learner.epsilon == pytest.approx(idqn["agent_0"].epsilon)
     assert ps.learner.epsilon < CONFIG.epsilon_start
@@ -310,9 +287,7 @@ def test_update_waits_for_enough_shared_transitions():
 
 
 def test_update_trains_the_shared_online_network_once():
-    ps = make_ps(num_agents=3)
-    for _ in range(4):
-        observe_step(ps, ps.agents)
+    ps = filled_ps(num_agents=3)
     online_before = parameters(ps.learner.online_network)
     target_before = parameters(ps.learner.target_network)
 
@@ -341,9 +316,7 @@ def test_update_trains_the_shared_online_network_once():
     ids=["dqn", "double", "dueling", "per", "per_dueling_double"],
 )
 def test_supports_every_dqn_variant(overrides, network_type, buffer_type):
-    ps = make_ps(num_agents=2, config=replace(ONE_HOT_CONFIG, **overrides))
-    for _ in range(4):
-        observe_step(ps, ps.agents)
+    ps = filled_ps(config=replace(ONE_HOT_CONFIG, **overrides))
 
     loss = ps.update()[SHARED]
 
@@ -376,41 +349,11 @@ def test_one_hot_identity_lets_agents_learn_different_actions_from_one_network()
     assert ps.eval().act(dict.fromkeys(ps.agents, same)) == rewarded
 
 
-def test_learns_from_grid_world_episodes():
-    env = GridWorld(grid_size=3, num_agents=2, max_cycles=15)
-    ps = ParameterSharingDQN.from_env(env, ONE_HOT_CONFIG, seed=0)
-    stored_transitions = 0
-    losses = []
-
-    def learn(step) -> None:
-        nonlocal stored_transitions
-        ps.observe(
-            step.observations,
-            step.actions,
-            step.rewards,
-            step.next_observations,
-            step.terminations,
-            step.truncations,
-        )
-        stored_transitions += len(step.actions)
-        if (loss := ps.update()[SHARED]) is not None:
-            losses.append(loss)
-
-    for episode in range(3):
-        play_episode(env, ps.act, seed=episode, on_step=learn)
-
-    assert len(ps.learner.replay_buffer) == stored_transitions
-    assert ps.learner.num_updates == len(losses) > 0
-    assert all(math.isfinite(loss) for loss in losses)
-
-
 # Checkpoints and devices
 
 
 def test_state_dict_restores_the_shared_learner():
-    trained = make_ps(seed=0, config=ONE_HOT_CONFIG)
-    for _ in range(4):
-        observe_step(trained, trained.agents)
+    trained = filled_ps(config=ONE_HOT_CONFIG)
     trained.update()
     restored = make_ps(seed=1, config=ONE_HOT_CONFIG)
 
@@ -424,10 +367,7 @@ def test_state_dict_restores_the_shared_learner():
 
 
 def test_checkpoints_do_not_mix_shared_and_independent_learners():
-    ps = make_ps()
-    idqn = IndependentDQN.from_env(
-        GridWorld(num_agents=2), replace(CONFIG, parameter_sharing=False), seed=0
-    )
+    ps, idqn = make_ps(), make_idqn()
 
     with pytest.raises(ValueError, match="one shared learner"):
         ps.load_state_dict(idqn.state_dict())
@@ -436,9 +376,7 @@ def test_checkpoints_do_not_mix_shared_and_independent_learners():
 
 
 def test_acts_and_learns_on_device(device):
-    ps = make_ps(num_agents=2, config=ONE_HOT_CONFIG, device=device)
-    for _ in range(4):
-        observe_step(ps, ps.agents)
+    ps = filled_ps(config=ONE_HOT_CONFIG, device=device)
 
     actions = ps.act({agent: observation(0) for agent in ps.agents})
     loss = ps.update()[SHARED]

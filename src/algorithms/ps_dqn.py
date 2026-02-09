@@ -44,14 +44,15 @@ class ParameterSharingDQN:
         agent_names = list(agents)
         if not agent_names:
             raise ValueError("agents must not be empty")
-        if len(set(agent_names)) != len(agent_names):
+        self._agent_index = {agent: index for index, agent in enumerate(agent_names)}
+        if len(self._agent_index) != len(agent_names):
             raise ValueError("agent names must be unique")
         self.learner = learner
-        self._agents = agent_names
-        self._agent_ids: np.ndarray | None = None
-        if learner.config.agent_id_encoding == "one_hot":
-            self._agent_ids = np.eye(len(agent_names), dtype=np.float32)
-        self._agent_index = {agent: index for index, agent in enumerate(agent_names)}
+        self._agent_ids = (
+            np.eye(len(agent_names), dtype=np.float32)
+            if learner.config.agent_id_encoding == "one_hot"
+            else None
+        )
 
     @classmethod
     def from_env(
@@ -89,13 +90,12 @@ class ParameterSharingDQN:
     @property
     def agents(self) -> list[str]:
         """Names of the agents sharing the learner."""
-        return list(self._agents)
+        return list(self._agent_index)
 
-    def __getitem__(self, agent: str) -> DQNAgent:
-        """Return the shared learner, which acts for every agent."""
-        if agent not in self._agent_index:
-            raise KeyError(agent)
-        return self.learner
+    @property
+    def learners(self) -> dict[str, DQNAgent]:
+        """The shared learner, under ``"shared"`` as in losses and checkpoints."""
+        return {SHARED: self.learner}
 
     def train(self, mode: bool = True) -> Self:
         """Put the shared learner in training mode, or evaluation mode with ``mode=False``."""
@@ -144,18 +144,14 @@ class ParameterSharingDQN:
         agents = list(actions)
         if not agents:
             return
-        encoded = self.encode(agents, [observations[agent] for agent in agents])
-        next_encoded = self.encode(agents, [next_observations[agent] for agent in agents])
-        for row, agent in enumerate(agents):
-            self.learner.replay_buffer.add(
-                observation=encoded[row],
-                action=actions[agent],
-                reward=rewards[agent],
-                next_observation=next_encoded[row],
-                terminated=terminations[agent],
-                truncated=truncations[agent],
-            )
-        self.learner.num_steps += 1
+        self.learner.observe_batch(
+            self.encode(agents, [observations[agent] for agent in agents]),
+            [actions[agent] for agent in agents],
+            [rewards[agent] for agent in agents],
+            self.encode(agents, [next_observations[agent] for agent in agents]),
+            [terminations[agent] for agent in agents],
+            [truncations[agent] for agent in agents],
+        )
 
     def update(self) -> dict[str, float | None]:
         """Run one learning step of the shared learner and return its loss.

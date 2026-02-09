@@ -70,6 +70,11 @@ class IndependentDQN:
         """Names of the agents that have a learner."""
         return list(self._learners)
 
+    @property
+    def learners(self) -> dict[str, DQNAgent]:
+        """Every agent's learner, keyed by agent name."""
+        return dict(self._learners)
+
     def __getitem__(self, agent: str) -> DQNAgent:
         """Return the learner of ``agent``."""
         return self._learners[agent]

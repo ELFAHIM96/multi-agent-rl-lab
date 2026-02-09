@@ -16,14 +16,14 @@ import argparse
 import logging
 from pathlib import Path
 
+from algorithms import algorithm_family, algorithm_key
 from environments.grid_world import GridWorld
 from evaluation.policies import (
     ALGORITHMS,
     BASELINES,
+    load_run_config,
     load_trained_run,
     make_baseline,
-    trained_algorithm,
-    trained_family,
 )
 from evaluation.runner import evaluation_seeds
 from training.config import ENVIRONMENT_SECTION, load_yaml_section
@@ -67,12 +67,14 @@ def main(argv: list[str] | None = None) -> None:
     environment = load_yaml_section(args.environment_config, ENVIRONMENT_SECTION)
     env = GridWorld(**environment)
     if args.algorithm not in BASELINES:
+        agent_config = load_run_config(args.run).agent
+        family = algorithm_family(agent_config)
+        if family != args.algorithm:
+            raise SystemExit(f"{args.run} is a {family} run, not {args.algorithm}")
         policy = load_trained_run(
             args.run, environment, args.checkpoint, select_device(args.device)
         )
-        if trained_family(policy) != args.algorithm:
-            raise SystemExit(f"{args.run} is a {trained_family(policy)} run, not {args.algorithm}")
-        algorithm = trained_algorithm(policy)
+        algorithm = algorithm_key(agent_config)
         name = f"{algorithm}_{args.run.name}"
     else:
         policy = make_baseline(args.algorithm, env.possible_agents)

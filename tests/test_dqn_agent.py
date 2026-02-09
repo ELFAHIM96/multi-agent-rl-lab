@@ -293,6 +293,40 @@ def test_batched_actions_explore_each_row_independently():
     assert set(actions.tolist()) == set(range(NUM_ACTIONS))
 
 
+def test_batched_actions_are_greedy_on_rows_that_do_not_explore():
+    agent = make_agent(hidden_sizes=(), epsilon_start=0.5, epsilon_end=0.5)
+    set_constant_q_values(agent.online_network, [0.0, 0.0, 5.0])
+
+    actions = agent.act_batch(np.zeros((1_000, OBSERVATION_DIM), dtype=np.int32))
+
+    # Half the rows explore (a third of them still pick 2); the rest are greedy.
+    assert set(actions.tolist()) == set(range(NUM_ACTIONS))
+    assert np.mean(actions == 2) == pytest.approx(0.5 + 0.5 / NUM_ACTIONS, abs=0.05)
+
+
+def test_batched_observations_store_every_row_and_count_one_step():
+    agent = make_agent(epsilon_start=1.0, epsilon_end=0.1, epsilon_decay_steps=10)
+    observations = np.arange(3 * OBSERVATION_DIM, dtype=np.int32).reshape(3, OBSERVATION_DIM)
+
+    agent.observe_batch(
+        observations,
+        [0, 1, 2],
+        [0.0, 1.0, 2.0],
+        observations + 1,
+        [True, False, False],
+        [False, False, True],
+    )
+
+    batch = agent.replay_buffer.sample(3)
+    order = torch.argsort(batch.rewards)
+    np.testing.assert_array_equal(batch.observations[order], observations)
+    np.testing.assert_array_equal(batch.actions[order], [0, 1, 2])
+    np.testing.assert_array_equal(batch.terminated[order], [1.0, 0.0, 0.0])
+    np.testing.assert_array_equal(batch.truncated[order], [0.0, 0.0, 1.0])
+    assert agent.num_steps == 1
+    assert agent.epsilon == pytest.approx(0.91)
+
+
 def test_evaluation_mode_is_greedy_and_training_mode_explores():
     agent = make_agent(hidden_sizes=(), epsilon_start=1.0, epsilon_end=1.0)
     set_constant_q_values(agent.online_network, [0.0, 0.0, 5.0])

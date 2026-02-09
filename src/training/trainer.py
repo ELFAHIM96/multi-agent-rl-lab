@@ -153,7 +153,7 @@ class Trainer:
             episode_reward=outcome.reward,
             agent_rewards=outcome.returns,
             loss=sum(losses) / len(losses) if losses else math.nan,
-            epsilon=float(np.mean([self.algorithm[a].epsilon for a in self.algorithm.agents])),
+            epsilon=float(np.mean([agent.epsilon for agent in self.algorithm.learners.values()])),
             success=outcome.success,
             success_rate=sum(self._recent_successes) / len(self._recent_successes),
         )

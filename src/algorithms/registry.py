@@ -8,6 +8,10 @@ from algorithms.base import MultiAgentDQN
 from algorithms.idqn import IndependentDQN
 from algorithms.ps_dqn import ParameterSharingDQN
 
+# Algorithm families: every DQN variant is trained either independently or shared.
+IDQN = "idqn"
+PS_DQN = "ps_dqn"
+
 
 def make_algorithm(
     env: ParallelEnv,
@@ -18,6 +22,11 @@ def make_algorithm(
     """Return Parameter-Sharing DQN if ``config.parameter_sharing``, else Independent DQN."""
     algorithm = ParameterSharingDQN if config.parameter_sharing else IndependentDQN
     return algorithm.from_env(env, config, seed=seed, device=device)
+
+
+def algorithm_family(config: DQNConfig) -> str:
+    """Return ``"ps_dqn"`` for parameter sharing, otherwise ``"idqn"``."""
+    return PS_DQN if config.parameter_sharing else IDQN
 
 
 def algorithm_name(config: DQNConfig) -> str:
@@ -32,9 +41,9 @@ def algorithm_key(config: DQNConfig) -> str:
     Built as ``[per_][dueling_]`` + ``i`` (independent) or ``ps_`` (shared) +
     ``[d]`` (Double) + ``dqn`` + ``[_id]`` (one-hot agent identity).
     """
-    flags = (("per_", config.prioritized_replay), ("dueling_", config.dueling))
-    prefix = "".join(flag for flag, on in flags if on)
+    per = "per_" if config.prioritized_replay else ""
+    dueling = "dueling_" if config.dueling else ""
     sharing = "ps_" if config.parameter_sharing else "i"
     double = "d" if config.double_dqn else ""
     identity = "_id" if config.agent_id_encoding == "one_hot" else ""
-    return f"{prefix}{sharing}{double}dqn{identity}"
+    return f"{per}{dueling}{sharing}{double}dqn{identity}"

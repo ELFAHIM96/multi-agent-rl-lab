@@ -9,19 +9,26 @@ import numpy as np
 import torch
 
 from agents.base_agent import BaseAgent
-from agents.dqn_agent import DQNConfig
+from agents.dqn_agent import AGENT_ID_ENCODINGS, DQNConfig
 from agents.greedy_agent import GreedyAgent
 from agents.random_agent import RandomAgent
-from algorithms import MultiAgentDQN, algorithm_key, algorithm_name, make_algorithm
+from algorithms import (
+    IDQN,
+    PS_DQN,
+    MultiAgentDQN,
+    algorithm_family,
+    algorithm_key,
+    algorithm_name,
+    make_algorithm,
+)
 from environments.grid_world import GridWorld
 from training.config import ExperimentConfig
 from training.trainer import CONFIG_FILE, LATEST, load_checkpoint, resolve_checkpoint
 from utils.seeding import spawn_seeds
 
 BASELINES: dict[str, type[BaseAgent]] = {"random": RandomAgent, "greedy": GreedyAgent}
-# Trained families: each one benchmarks the trained runs of one multi-agent algorithm.
-IDQN = "idqn"
-PS_DQN = "ps_dqn"
+# Trained families (see algorithms.algorithm_family): each one benchmarks the trained
+# runs of one multi-agent algorithm.
 ALGORITHMS = (*BASELINES, IDQN, PS_DQN)
 
 # Every trained variant, in the order results are reported and colours assigned: each
@@ -38,16 +45,14 @@ _VARIANT_CONFIGS = [
         (False, True),
         (False, True),
         (False, True),
-        ((False, "none"), (True, "none"), (True, "one_hot")),
+        ((False, "none"), *((True, encoding) for encoding in AGENT_ID_ENCODINGS)),
     )
 ]
 # A run is reported under its variant's key (see algorithms.algorithm_key), within the
 # family of its algorithm.
 TRAINED_VARIANTS: dict[str, tuple[str, ...]] = {
     family: tuple(
-        algorithm_key(config)
-        for config in _VARIANT_CONFIGS
-        if config.parameter_sharing == (family == PS_DQN)
+        algorithm_key(config) for config in _VARIANT_CONFIGS if algorithm_family(config) == family
     )
     for family in (IDQN, PS_DQN)
 }
@@ -104,6 +109,16 @@ def make_baseline(name: str, agents: Sequence[str]) -> IndependentPolicy:
     return IndependentPolicy({agent: BASELINES[name]() for agent in agents})
 
 
+def load_run_config(run_dir: str | Path) -> ExperimentConfig:
+    """Read a training run's saved ``config.yaml``, without loading its networks.
+
+    Its ``agent`` section tells which algorithm the run trained, through
+    :func:`algorithms.algorithm_key` and :func:`algorithms.algorithm_family`.
+    """
+    config_path = Path(run_dir) / CONFIG_FILE
+    return ExperimentConfig.from_yaml(config_path, config_path, config_path)
+
+
 def load_trained_run(
     run_dir: str | Path,
     environment: Mapping[str, object],
@@ -124,8 +139,7 @@ def load_trained_run(
         checkpoint: ``"latest"`` or a checkpoint file name such as ``episode_000100.pt``.
         device: Device for the networks.
     """
-    config_path = Path(run_dir) / CONFIG_FILE
-    run_config = ExperimentConfig.from_yaml(config_path, config_path, config_path)
+    run_config = load_run_config(run_dir)
     if dict(run_config.environment) != dict(environment):
         raise ValueError(
             f"{run_dir} was trained on {run_config.environment}, "
@@ -137,13 +151,3 @@ def load_trained_run(
     )
     load_checkpoint(resolve_checkpoint(run_dir, checkpoint), algorithm, device=device)
     return algorithm.eval()
-
-
-def trained_algorithm(policy: MultiAgentDQN) -> str:
-    """Return the variant a run was trained as, such as ``"iddqn"`` or ``"ps_dqn_id"``."""
-    return algorithm_key(policy[policy.agents[0]].config)
-
-
-def trained_family(policy: MultiAgentDQN) -> str:
-    """Return ``"ps_dqn"`` for a run trained with parameter sharing, otherwise ``"idqn"``."""
-    return PS_DQN if policy[policy.agents[0]].config.parameter_sharing else IDQN

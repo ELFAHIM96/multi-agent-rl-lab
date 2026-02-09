@@ -350,7 +350,7 @@ def test_algorithms_run_through_the_training_pipeline_from_yaml(
 
     assert loaded.agent == agent
     assert type(trainer.algorithm) is algorithm_type
-    assert all(trainer.algorithm[name].config == agent for name in trainer.algorithm.agents)
+    assert all(learner.config == agent for learner in trainer.algorithm.learners.values())
     assert f"Training 2 agents with {algorithm} (" in caplog.text
     assert f"Trained 3 episodes in {trainer.training_time_s:.1f} s" in caplog.text
     assert trainer.training_time_s > 0

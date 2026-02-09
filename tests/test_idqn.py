@@ -5,6 +5,15 @@ import numpy as np
 import pytest
 import torch
 from gymnasium import spaces
+from helpers import (
+    NUM_ACTIONS,
+    OBSERVATION_DIM,
+    StubEnv,
+    all_equal,
+    observation,
+    observe_step,
+    parameters,
+)
 
 from agents.dqn_agent import DQNAgent, DQNConfig
 from algorithms.idqn import IndependentDQN
@@ -20,8 +29,6 @@ CONFIG = DQNConfig(
     epsilon_decay_steps=10,
     target_update_interval=1_000,
 )
-OBSERVATION_DIM = 4
-NUM_ACTIONS = 5
 
 
 DUELING_DOUBLE_CONFIG = replace(CONFIG, dueling=True, double_dqn=True, stream_hidden_sizes=(8,))
@@ -32,52 +39,6 @@ def make_idqn(
     num_agents: int = 2, seed: int | None = 0, config: DQNConfig = CONFIG, **kwargs
 ) -> IndependentDQN:
     return IndependentDQN.from_env(GridWorld(num_agents=num_agents), config, seed=seed, **kwargs)
-
-
-def observation(value: int) -> np.ndarray:
-    return np.full(OBSERVATION_DIM, value, dtype=np.int32)
-
-
-def observe_step(
-    idqn: IndependentDQN,
-    agents: list[str],
-    rewards: dict[str, float] | None = None,
-    terminations: dict[str, bool] | None = None,
-    truncations: dict[str, bool] | None = None,
-) -> None:
-    """Store one transition for each of ``agents``; observations encode the agent index."""
-    idqn.observe(
-        observations={agent: observation(index) for index, agent in enumerate(agents)},
-        actions={agent: index for index, agent in enumerate(agents)},
-        rewards=rewards or dict.fromkeys(agents, 0.0),
-        next_observations={agent: observation(index + 1) for index, agent in enumerate(agents)},
-        terminations=terminations or dict.fromkeys(agents, False),
-        truncations=truncations or dict.fromkeys(agents, False),
-    )
-
-
-def parameters(module: torch.nn.Module) -> list[torch.Tensor]:
-    return [parameter.detach().clone() for parameter in module.parameters()]
-
-
-def all_equal(first: list[torch.Tensor], second: list[torch.Tensor]) -> bool:
-    return all(torch.equal(a, b) for a, b in zip(first, second, strict=True))
-
-
-class _StubEnv:
-    """Minimal environment exposing only the spaces IndependentDQN.from_env reads."""
-
-    possible_agents = ("agent_0",)
-
-    def __init__(self, observation_space: spaces.Space, action_space: spaces.Space) -> None:
-        self._observation_space = observation_space
-        self._action_space = action_space
-
-    def observation_space(self, _agent: str) -> spaces.Space:
-        return self._observation_space
-
-    def action_space(self, _agent: str) -> spaces.Space:
-        return self._action_space
 
 
 # Construction
@@ -111,7 +72,7 @@ def test_rejects_empty_learners():
 )
 def test_rejects_unsupported_spaces(observation_space, action_space, message):
     with pytest.raises(ValueError, match=message):
-        IndependentDQN.from_env(_StubEnv(observation_space, action_space), CONFIG)
+        IndependentDQN.from_env(StubEnv({"agent_0": (observation_space, action_space)}), CONFIG)
 
 
 # Parameter independence

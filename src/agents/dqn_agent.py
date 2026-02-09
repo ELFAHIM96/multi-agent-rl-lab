@@ -1,6 +1,7 @@
 """Deep Q-Network agent for discrete action spaces."""
 
 import copy
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Self
@@ -193,7 +194,11 @@ class DQNAgent(BaseAgent):
 
     @property
     def epsilon(self) -> float:
-        """Exploration rate, decayed linearly with the number of stored transitions."""
+        """Exploration rate, decayed linearly with ``num_steps``.
+
+        ``num_steps`` counts :meth:`observe` and :meth:`observe_batch` calls, one per
+        environment step.
+        """
         config = self.config
         return linear_schedule(
             config.epsilon_start, config.epsilon_end, config.epsilon_decay_steps, self.num_steps
@@ -221,20 +226,26 @@ class DQNAgent(BaseAgent):
         Each row explores independently with probability ``epsilon`` in training mode;
         in evaluation mode every action is greedy. Returns an ``int64`` array.
         """
-        with torch.no_grad():
-            q_values = self.online_network(torch.as_tensor(observations, device=self.device))
-        actions = q_values.argmax(dim=1).cpu().numpy()
-        if self.training:
-            explore = self._rng.random(len(actions)) < self.epsilon
-            random_actions = self._rng.integers(self.num_actions, size=len(actions))
-            actions = np.where(explore, random_actions, actions)
-        return actions
+        if not self.training:
+            return self._greedy_actions(observations)
+        explore = self._rng.random(len(observations)) < self.epsilon
+        random_actions = self._rng.integers(self.num_actions, size=len(observations))
+        if explore.all():
+            return random_actions
+        return np.where(explore, random_actions, self._greedy_actions(observations))
 
     def greedy_action(self, observation: np.ndarray) -> int:
         """Return the action with the highest Q-value under the online network."""
+        return int(self._q_values(observation).argmax().item())
+
+    def _greedy_actions(self, observations: np.ndarray) -> np.ndarray:
+        """Return the greedy action of each row of ``observations``."""
+        return self._q_values(observations).argmax(dim=1).cpu().numpy()
+
+    def _q_values(self, observations: np.ndarray) -> torch.Tensor:
+        """Online-network Q-values of ``observations``, without tracking gradients."""
         with torch.no_grad():
-            q_values = self.online_network(torch.as_tensor(observation, device=self.device))
-        return int(q_values.argmax().item())
+            return self.online_network(torch.as_tensor(observations, device=self.device))
 
     def reset(self, seed: int | None = None) -> None:
         """Reseed exploration when ``seed`` is given; learned state is kept."""
@@ -252,6 +263,26 @@ class DQNAgent(BaseAgent):
     ) -> None:
         """Store a transition in the replay buffer and advance the epsilon schedule."""
         self.replay_buffer.add(observation, action, reward, next_observation, terminated, truncated)
+        self.num_steps += 1
+
+    def observe_batch(
+        self,
+        observations: np.ndarray,
+        actions: Sequence[int],
+        rewards: Sequence[float],
+        next_observations: np.ndarray,
+        terminated: Sequence[bool],
+        truncated: Sequence[bool],
+    ) -> None:
+        """Store one transition per row and advance the epsilon schedule once.
+
+        For learners shared by several agents: one environment step yields one
+        transition per agent but counts as a single step of exploration decay.
+        """
+        for transition in zip(
+            observations, actions, rewards, next_observations, terminated, truncated, strict=True
+        ):
+            self.replay_buffer.add(*transition)
         self.num_steps += 1
 
     def update(self) -> float | None:

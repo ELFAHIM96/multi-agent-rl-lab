@@ -1,4 +1,5 @@
 import math
+import shutil
 import subprocess
 import sys
 from dataclasses import replace
@@ -11,7 +12,7 @@ import torch
 import yaml
 
 from agents.dqn_agent import DQNConfig
-from algorithms import ParameterSharingDQN
+from algorithms import ParameterSharingDQN, algorithm_family, algorithm_key
 from environments.grid_world import GridWorld
 from evaluation.benchmark import BenchmarkConfig, find_runs, run_benchmark
 from evaluation.metrics import episodes_frame, summarize_algorithms, summarize_runs
@@ -24,10 +25,9 @@ from evaluation.plots import (
 from evaluation.policies import (
     ALGORITHM_LABELS,
     IndependentPolicy,
+    load_run_config,
     load_trained_run,
     make_baseline,
-    trained_algorithm,
-    trained_family,
 )
 from evaluation.runner import EpisodeResult, evaluate, evaluation_seeds, run_episode
 from models import DuelingQNetwork
@@ -78,7 +78,7 @@ VARIANT_CONFIGS = {
     "ps_dqn": {"parameter_sharing": True},
     "ps_ddqn_id": {"parameter_sharing": True, "double_dqn": True, "agent_id_encoding": "one_hot"},
 }
-PS_VARIANTS = ["ps_dqn", "ps_ddqn_id"]
+PS_VARIANTS = [k for k, overrides in VARIANT_CONFIGS.items() if overrides.get("parameter_sharing")]
 
 
 @pytest.fixture(scope="module")
@@ -348,12 +348,13 @@ def test_load_trained_run_can_pick_an_earlier_checkpoint(trained_runs):
 
 
 def test_trained_runs_are_named_after_their_dqn_variant(trained_runs, variant_runs):
-    standard = load_trained_run(trained_runs["seed_0"].output_dir, ENVIRONMENT)
+    standard = load_run_config(trained_runs["seed_0"].output_dir).agent
 
-    assert trained_algorithm(standard) == "idqn"
+    assert (algorithm_key(standard), algorithm_family(standard)) == ("idqn", "idqn")
     for variant, run_dir in variant_runs.items():
-        policy = load_trained_run(run_dir, ENVIRONMENT)
-        assert trained_algorithm(policy) == variant
+        agent = load_run_config(run_dir).agent
+        assert algorithm_key(agent) == variant
+        assert algorithm_family(agent) == ("ps_dqn" if variant in PS_VARIANTS else "idqn")
 
 
 def test_parameter_sharing_runs_restore_one_shared_learner(variant_runs):
@@ -363,7 +364,6 @@ def test_parameter_sharing_runs_restore_one_shared_learner(variant_runs):
     policy = load_trained_run(run_dir, ENVIRONMENT)
 
     assert isinstance(policy, ParameterSharingDQN)
-    assert trained_family(policy) == "ps_dqn"
     assert not policy.learner.training
     assert policy.learner.online_network.observation_dim == 4 + ENVIRONMENT["num_agents"]
     for name, weights in policy.learner.online_network.state_dict().items():
@@ -615,6 +615,20 @@ def test_benchmark_evaluates_only_runs_of_the_requested_families(
     result = run_benchmark(ENVIRONMENT, config, output_dir=tmp_path)
 
     assert list(result.summary["algorithm"]) == expected
+
+
+def test_benchmark_skips_other_families_without_loading_them(tmp_path, trained_runs, variant_runs):
+    # A PS-DQN run with no checkpoint: loading it would fail, but it is never loaded.
+    unloadable = tmp_path / "runs" / "ps_no_checkpoint"
+    unloadable.mkdir(parents=True)
+    shutil.copy(variant_runs["ps_dqn"] / "config.yaml", unloadable)
+    config = BenchmarkConfig(
+        num_episodes=2, algorithms=("idqn",), runs=(str(unloadable), run_pattern(trained_runs))
+    )
+
+    result = run_benchmark(ENVIRONMENT, config, output_dir=tmp_path / "benchmark")
+
+    assert set(result.runs["run"]) == set(trained_runs)
 
 
 def test_learning_curves_group_runs_by_algorithm(tmp_path, trained_runs, variant_runs):

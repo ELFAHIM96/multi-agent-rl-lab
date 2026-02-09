@@ -23,8 +23,9 @@ class MultiAgentDQN(Protocol):
         """Names of the agents the algorithm controls."""
         ...
 
-    def __getitem__(self, agent: str) -> DQNAgent:
-        """Return the learner that acts for ``agent``."""
+    @property
+    def learners(self) -> Mapping[str, DQNAgent]:
+        """Every distinct learner, keyed as in :meth:`update` and :meth:`state_dict`."""
         ...
 
     def train(self, mode: bool = True) -> Self:
@@ -85,14 +86,13 @@ def space_dimensions(env: ParallelEnv, agent: str) -> tuple[int, int]:
 
 
 def count_parameters(algorithm: MultiAgentDQN) -> int:
-    """Number of trainable parameters in the online networks of distinct learners.
+    """Number of trainable parameters in the online networks of the algorithm's learners.
 
-    Agents that share a learner count it once; target networks are not counted.
+    A learner shared by several agents counts once; target networks are not counted.
     """
-    learners = {id(algorithm[agent]): algorithm[agent] for agent in algorithm.agents}
     return sum(
         parameter.numel()
-        for learner in learners.values()
+        for learner in algorithm.learners.values()
         for parameter in learner.online_network.parameters()
         if parameter.requires_grad
     )

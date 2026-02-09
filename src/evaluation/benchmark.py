@@ -10,7 +10,7 @@ from typing import Any, Self
 import pandas as pd
 import yaml
 
-from algorithms import MultiAgentDQN
+from algorithms import MultiAgentDQN, algorithm_family, algorithm_key
 from environments.grid_world import GridWorld
 from evaluation.metrics import episodes_frame, summarize_algorithms, summarize_runs
 from evaluation.plots import plot_comparison, plot_learning_curves
@@ -19,10 +19,9 @@ from evaluation.policies import (
     ALGORITHMS,
     BASELINES,
     TRAINED_VARIANTS,
+    load_run_config,
     load_trained_run,
     make_baseline,
-    trained_algorithm,
-    trained_family,
 )
 from evaluation.runner import EpisodeResult, evaluate, evaluation_seeds
 from training.config import ENVIRONMENT_SECTION, load_yaml_section
@@ -139,29 +138,32 @@ def run_benchmark(
     output_dir = Path(output_dir or config.output_dir)
     env = GridWorld(**environment)
     seeds = evaluation_seeds(config.seed, config.num_episodes)
-    families = [algorithm for algorithm in config.algorithms if algorithm in TRAINED_VARIANTS]
+    device = select_device(config.device)
+    # Each benchmarked run's checkpoint, variant key, family and restored policy.
     checkpoints: dict[str, Path] = {}
-    trained: dict[Path, MultiAgentDQN] = {}
-    for run in find_runs(config.runs) if families else []:
-        checkpoint = resolve_checkpoint(run, config.checkpoint)
-        policy = load_trained_run(run, environment, checkpoint.name, select_device(config.device))
-        if trained_family(policy) not in families:
-            logger.info("Skipping %s: %s is not benchmarked", run.name, trained_family(policy))
-            continue
-        checkpoints[run.name] = checkpoint
-        trained[run] = policy
+    run_algorithms: dict[str, str] = {}
+    trained: dict[Path, tuple[str, MultiAgentDQN]] = {}
+    if any(algorithm in TRAINED_VARIANTS for algorithm in config.algorithms):
+        for run in find_runs(config.runs):
+            agent_config = load_run_config(run).agent
+            family = algorithm_family(agent_config)
+            if family not in config.algorithms:
+                logger.info("Skipping %s: %s is not benchmarked", run.name, family)
+                continue
+            checkpoints[run.name] = resolve_checkpoint(run, config.checkpoint)
+            run_algorithms[run.name] = algorithm_key(agent_config)
+            policy = load_trained_run(run, environment, checkpoints[run.name].name, device)
+            trained[run] = (family, policy)
 
     results: list[EpisodeResult] = []
-    run_algorithms: dict[str, str] = {}
     for algorithm in config.algorithms:
         if algorithm in BASELINES:
             policy = make_baseline(algorithm, env.possible_agents)
             results += evaluate(env, policy, seeds, algorithm)
             continue
-        for run, policy in trained.items():
-            if trained_family(policy) != algorithm:
+        for run, (family, policy) in trained.items():
+            if family != algorithm:
                 continue
-            run_algorithms[run.name] = trained_algorithm(policy)
             logger.info(
                 "Evaluating %s run %s from %s",
                 ALGORITHM_LABELS[run_algorithms[run.name]],
@@ -176,7 +178,8 @@ def run_benchmark(
         for algorithm in config.algorithms
         for name in TRAINED_VARIANTS.get(algorithm, (algorithm,))
     ]
-    results.sort(key=lambda result: order.index(result.algorithm))
+    rank = {name: index for index, name in enumerate(order)}
+    results.sort(key=lambda result: rank[result.algorithm])
     episodes = episodes_frame(results)
     runs = summarize_runs(episodes)
     summary = summarize_algorithms(episodes)
